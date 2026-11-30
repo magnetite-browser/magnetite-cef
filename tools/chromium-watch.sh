@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Starts a build once Chromium tags a newer version of the latest release's
-# branch with fixes that release lacks: the release's CEF version on that
+# Starts a build once Chromium tags a newer version of our branch with fixes
+# that our newest build lacks: the CEF version Magnetite pins on that
 # Chromium version, as its next revision (README, "New Chromium versions").
 # The build then waits for a reviewer of the environment "build", as every
 # build does.
@@ -21,6 +21,7 @@ case ${1:-} in
 esac
 
 repo="${GITHUB_REPOSITORY:-magnetite-browser/magnetite-cef}"
+app_repo="${repo%%/*}/magnetite"
 gitiles=https://chromium.googlesource.com/chromium/src
 
 die() { echo "::error::$*" >&2; exit 1; }
@@ -32,34 +33,57 @@ say() {
 # Whether version $1 is newer than $2.
 newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
 # Chromium's commits in the range $1 (a..b), newest first, at most $2. Gitiles
-# puts a line before the JSON against script inclusion.
-commits() { curl -fsSL --retry 3 "$gitiles/+log/$1?format=JSON&n=${2:-1000}" | tail -n +2; }
+# turns callers away for a minute or so when asked often, and puts a line
+# before the JSON against script inclusion.
+commits() {
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 "$gitiles/+log/$1?format=JSON&n=${2:-1000}" | tail -n +2
+}
+# 0 when the range $1 is empty, 1 otherwise. Assign it: in a test, a failed
+# request would pass for an answer.
+any_commit() {
+  commits "$1" 1 | jq '.log | length' || die "Gitiles did not answer for $1; the next hourly run tries again"
+}
 
-# The latest release's CEF version, read off its archives:
-# 156.0.31+ge603d97+chromium-156.0.8078.126.
-latest_json="$(gh api "repos/$repo/releases/latest")"
-tag="$(jq -r .tag_name <<<"$latest_json")"
-latest="$(jq -r '[.assets[].name | capture("^cef_binary_(?<v>.+)_[a-z0-9]+_minimal\\.tar\\.bz2$").v] | first // empty' <<<"$latest_json")"
-[[ $latest == *+chromium-*.*.*.* ]] || die "release $tag has no CEF archive"
-cef="${latest%%+chromium-*}"        # 156.0.31+ge603d97
-released="${latest##*+chromium-}"   # 156.0.8078.126
-branch="${released%.*}"             # 156.0.8078
+# The CEF version Magnetite pins (its scripts/cef.sh on main): a build of
+# another one could not be pinned. 156.0.31+ge603d97+chromium-156.0.8078.126.
+pinned="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$app_repo/contents/scripts/cef.sh" |
+  sed -n 's/^NAME="cef_binary_\(.*\)"$/\1/p')"
+[[ $pinned == *+chromium-*.*.*.* ]] || die "$app_repo's scripts/cef.sh names no CEF build"
+cef="${pinned%%+chromium-*}" # 156.0.31+ge603d97
 
-# The branch's newest tag that has everything the release has. Chrome also
-# tags side branches cut off an older tag (.113 and .114 off .108), which
-# lack the fixes since.
+# Our newest release of it, which may not be pinned yet: the newest
+# Chromium, then the latest revision.
+releases="$(gh api "repos/$repo/releases?per_page=100")"
+newest="$(jq -r --arg p "cef_binary_$cef+chromium-" '
+  [.[] | select(.draft | not)
+    | {tag: .tag_name, chromium: ([.assets[].name | select(startswith($p)) | ltrimstr($p) | split("_")[0]] | first)}
+    | select(.chromium // "" | test("^[0-9]+(\\.[0-9]+){3}$"))]
+  | sort_by((.chromium | split(".") | map(tonumber)), (.tag | split("-")[1] // "1" | tonumber? // 0))
+  | last // empty | "\(.tag) \(.chromium)"' <<<"$releases")"
+[[ -n $newest ]] || die "no release of CEF $cef"
+tag="${newest% *}"         # 156.0.31-13
+released="${newest#* }"    # 156.0.8078.126
+branch="${released%.*}"    # 156.0.8078
+head="refs/branch-heads/${branch##*.}"
+
+# Chrome also tags side branches cut off an older tag (.113 and .114 off
+# .108, refs/branch-heads/8078_108), which lack the fixes since. Only tags on
+# the branch's main line are built: each has every fix of the ones before.
+off="$(any_commit "$head..$released")"
+[[ $off == 0 ]] || die "Release $tag is built on Chromium $released, a tag off the main line of $head, so no newer tag has all it has: start the next build by hand (README, \"Building a release\")."
+tags="$(git ls-remote --tags "$gitiles" "refs/tags/$branch.*")" || die "git ls-remote failed; the next hourly run tries again"
+[[ -n $tags ]] || die "Chromium has no tag $branch.*"
 target=""
-for candidate in $(git ls-remote --tags "$gitiles" "refs/tags/$branch.*" |
-  sed -n 's#.*refs/tags/\([0-9.]*\)$#\1#p' | sort -rV); do
+while read -r candidate; do
   newer "$candidate" "$released" || break
-  missing="$(commits "$candidate..$released" 1 | jq '.log | length')" || die "Gitiles did not answer for $candidate"
-  if [[ $missing == 0 ]]; then
+  off="$(any_commit "$head..$candidate")"
+  if [[ $off == 0 ]]; then
     target="$candidate"
     break
   fi
-done
+done < <(sed -n 's#.*refs/tags/\([0-9.]*\)$#\1#p' <<<"$tags" | sort -rV)
 if [[ -z $target ]]; then
-  say "Up to date: release $tag is built on Chromium $released, the newest tag of the $branch branch after it."
+  say "Up to date: release $tag is built on Chromium $released, the newest tag on the main line of $head."
   exit 0
 fi
 
@@ -87,7 +111,6 @@ if [[ -n $running ]]; then
 fi
 
 # The release's next revision: 156.0.31-14 after 156.0.31-13.
-releases="$(gh api "repos/$repo/releases?per_page=100")"
 if jq -e --arg p "cef_binary_${version}_" 'any(.[].assets[].name; startswith($p))' <<<"$releases" >/dev/null; then
   say "CEF $version is released already."
   exit 0
