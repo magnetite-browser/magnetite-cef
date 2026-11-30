@@ -126,6 +126,29 @@ build a version again, run the workflow with a revision (2, 3 …): it
 becomes the release `156.0.15-2`. If publishing failed after the release
 was made, re-running the publish job finds the release and passes.
 
+### New Chromium versions
+
+Chromium's security releases start a build on their own. Every hour the
+Chromium workflow (`tools/chromium-watch.sh`) looks for a newer tag of the
+latest release's Chromium branch. Once one has more than version increments
+and test suppressions, it starts Build CEF with the release's CEF version on
+that Chromium version, as the next revision (`156.0.31-14` after
+`156.0.31-13`). The run waits for approval as above. The Chromium run's
+summary lists the commits the new version brings.
+
+- It starts each version once. Reject a run to skip that version: the next
+  tag with fixes starts the next one. A failed build is run again by hand.
+- It starts nothing while another build runs or waits for approval, and
+  looks again an hour later.
+- A new CEF version or Chromium branch is still started by hand: Magnetite
+  needs new Rust bindings for it first.
+- GitHub turns off a public repository's schedules after 60 days without a
+  commit, and mails a warning first. Turn the workflow on again under
+  Actions → Chromium.
+
+Once the release is out, Magnetite's own Chromium workflow opens the pull
+request that pins it.
+
 ### Build settings
 
 `tools/build-cef.sh` uses the options of CEF's official builds
