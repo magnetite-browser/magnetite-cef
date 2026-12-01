@@ -27,8 +27,8 @@ new file mode 100644
 +diff --git ui/ozone/platform/wayland/host/wayland_bubble.cc ui/ozone/platform/wayland/host/wayland_bubble.cc
 +--- ui/ozone/platform/wayland/host/wayland_bubble.cc
 ++++ ui/ozone/platform/wayland/host/wayland_bubble.cc
-+@@ -124,6 +124,24 @@ void WaylandBubble::SetParentWidget(gfx::AcceleratedWidget parent) {
-+   }
++@@ -61,6 +61,24 @@ bool WaylandBubble::IsVisible() const {
++   return !!subsurface_;
 + }
 + 
 ++void WaylandBubble::SetFullscreen(bool fullscreen, int64_t target_display_id) {
@@ -49,21 +49,21 @@ new file mode 100644
 ++                     : WaylandWindow::GetPlatformWindowState();
 ++}
 ++
-+ void WaylandBubble::UpdateWindowScale(bool update_bounds) {
-+   auto weak_this = AsWeakPtr();
-+   WaylandWindow::UpdateWindowScale(update_bounds);
++ void WaylandBubble::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
++   // TODO(crbug.com/329145822): There will be occasional visual inconsistencies
++   // when scale factor changes due to async, either the size, or the offset.
 +diff --git ui/ozone/platform/wayland/host/wayland_bubble.h ui/ozone/platform/wayland/host/wayland_bubble.h
 +--- ui/ozone/platform/wayland/host/wayland_bubble.h
 ++++ ui/ozone/platform/wayland/host/wayland_bubble.h
-+@@ -33,6 +33,8 @@ class WaylandBubble final : public WaylandWindow {
-+   void Activate() override;
-+   void Deactivate() override;
-+   void SetParentWidget(gfx::AcceleratedWidget parent) override;
++@@ -28,6 +28,8 @@ class WaylandBubble final : public WaylandWindow {
++   void Show(bool inactive) override;
++   void Hide() override;
++   bool IsVisible() const override;
 ++  void SetFullscreen(bool fullscreen, int64_t target_display_id) override;
 ++  PlatformWindowState GetPlatformWindowState() const override;
-+ 
-+   // WaylandWindow overrides:
-+   void UpdateWindowScale(bool update_bounds) override;
++   void SetBoundsInDIP(const gfx::Rect& bounds) override;
++   void SetInputRegion(std::optional<std::vector<gfx::Rect>> region_px) override;
++   void Activate() override;
 +@@ -64,6 +66,9 @@ class WaylandBubble final : public WaylandWindow {
 +   // Copied from Widget::InitParams::accept_events, indicates whether this
 +   // bubble traps inputs.
