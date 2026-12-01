@@ -326,10 +326,17 @@ sync() {
   # that came out the same, so ninja does not build it again. It keeps the
   # build output while CEF's branch (Chromium's build number) is the same and
   # drops it for a new one. It would also build; that is done by build.
+  # --force-update makes every run such an update, also one for the version
+  # the tree is at already. On a newer Chromium the tool refits CEF's patches
+  # that no longer apply as they are and puts the refitted ones in, but the
+  # reset above brings CEF's own back: on a tree already at that version CEF
+  # then met its refitted patches with the original ones, neither applied nor
+  # missing, and stopped (webkit_move_pip on 156.0.8078.142). An update takes
+  # the patches out by their files and refits them again.
   python3 "$WORK/automate-git.py" --download-dir="$WORK" \
     --depot-tools-dir="$WORK/depot_tools" --branch="$CEF_BRANCH" \
     --checkout="$CEF_COMMIT" --chromium-checkout="refs/tags/$CHROMIUM_VERSION" \
-    --with-pgo-profiles --fast-update \
+    --with-pgo-profiles --fast-update --force-update \
     --no-depot-tools-update "--$ARCH-build" --no-debug-build --no-build --no-distrib
   # The first checkout clones CEF there and copies it to src/cef; build
   # output of other branches is parked there.
