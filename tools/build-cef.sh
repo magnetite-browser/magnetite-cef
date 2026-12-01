@@ -327,12 +327,9 @@ sync() {
   # build output while CEF's branch (Chromium's build number) is the same and
   # drops it for a new one. It would also build; that is done by build.
   # --force-update makes every run such an update, also one for the version
-  # the tree is at already. On a newer Chromium the tool refits CEF's patches
-  # that no longer apply as they are and puts the refitted ones in, but the
-  # reset above brings CEF's own back: on a tree already at that version CEF
-  # then met its refitted patches with the original ones, neither applied nor
-  # missing, and stopped (webkit_move_pip on 156.0.8078.142). An update takes
-  # the patches out by their files and refits them again.
+  # the tree is at already: every patch of CEF's is taken out by its files and
+  # put back with `patch`, which fits a patch to a newer Chromium, or the run
+  # stops. Below, the patch files are saved from the tree.
   python3 "$WORK/automate-git.py" --download-dir="$WORK" \
     --depot-tools-dir="$WORK/depot_tools" --branch="$CEF_BRANCH" \
     --checkout="$CEF_COMMIT" --chromium-checkout="refs/tags/$CHROMIUM_VERSION" \
@@ -343,6 +340,16 @@ sync() {
   rm -rf "$WORK/cef" "$WORK"/out_*
   [[ -z "$CROSS_OS" ]] || grep -q target_os "$WORK/chromium/.gclient" ||
     fail "$WORK/chromium/.gclient names no target_os: the tree was not checked out for a build for $CROSS_OS. Build with CEF_FRESH=true."
+
+  # CEF's patcher, run by configure, takes a patch only as it is (git), and
+  # the tool saves a patch it fitted to a newer Chromium only when a file came
+  # out other than before. On a tree already at the version, the reset above
+  # had brought CEF's original back, which the patcher found neither applied
+  # nor missing (webkit_move_pip on 156.0.8078.142). Each patch is saved from
+  # the tree now, which holds all of CEF's patches after the update, and only
+  # CEF's: ours come out before and go into CEF after this.
+  (cd "$SRC/cef" && python3 tools/patch_updater.py --resave) ||
+    fail "CEF's patches could not be saved from the tree: see the patch updater's message above."
 
   # The version is computed from git, as make_distrib.py will do; it names
   # the archive, so a mismatch is better found now than after the build.
