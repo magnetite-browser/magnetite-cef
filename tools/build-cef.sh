@@ -388,9 +388,16 @@ configure() {
     use_win_toolchain "$SRC/build/vs_toolchain.py"
     mount_win_toolchain
   fi
-  (cd "$SRC/cef" && GN_DEFINES="$(gn_defines)" GN_OUT_CONFIGS="Release_GN_$ARCH" \
+  # CEF's patches go into Chromium here (those already there are skipped).
+  # If one does not, the tree is not this version with these patches: the
+  # next run updates it again, where it would otherwise take the tree as
+  # current and stop here once more.
+  if ! (cd "$SRC/cef" && GN_DEFINES="$(gn_defines)" GN_OUT_CONFIGS="Release_GN_$ARCH" \
     CEF_ENABLE_ARM64=1 CEF_ENABLE_AMD64=1 CEF_INSTALL_SYSROOT="$SYSROOTS" \
-    python3 tools/gclient_hook.py)
+    python3 tools/gclient_hook.py); then
+    rm -f "$WORK/patches-applied"
+    fail "CEF's patches did not all go into Chromium: see the patcher's message above. The next run updates the tree again."
+  fi
   cat "$OUT/args.gn"
   check_args
   gn_defines > "$OUT/magnetite-configured"
