@@ -326,16 +326,30 @@ sync() {
   # that came out the same, so ninja does not build it again. It keeps the
   # build output while CEF's branch (Chromium's build number) is the same and
   # drops it for a new one. It would also build; that is done by build.
+  # --force-update makes every run such an update, also one for the version
+  # the tree is at already: every patch of CEF's is taken out by its files and
+  # put back with `patch`, which fits a patch to a newer Chromium, or the run
+  # stops. Below, the patch files are saved from the tree.
   python3 "$WORK/automate-git.py" --download-dir="$WORK" \
     --depot-tools-dir="$WORK/depot_tools" --branch="$CEF_BRANCH" \
     --checkout="$CEF_COMMIT" --chromium-checkout="refs/tags/$CHROMIUM_VERSION" \
-    --with-pgo-profiles --fast-update \
+    --with-pgo-profiles --fast-update --force-update \
     --no-depot-tools-update "--$ARCH-build" --no-debug-build --no-build --no-distrib
   # The first checkout clones CEF there and copies it to src/cef; build
   # output of other branches is parked there.
   rm -rf "$WORK/cef" "$WORK"/out_*
   [[ -z "$CROSS_OS" ]] || grep -q target_os "$WORK/chromium/.gclient" ||
     fail "$WORK/chromium/.gclient names no target_os: the tree was not checked out for a build for $CROSS_OS. Build with CEF_FRESH=true."
+
+  # CEF's patcher, run by configure, takes a patch only as it is (git), and
+  # the tool saves a patch it fitted to a newer Chromium only when a file came
+  # out other than before. On a tree already at the version, the reset above
+  # had brought CEF's original back, which the patcher found neither applied
+  # nor missing (webkit_move_pip on 156.0.8078.142). Each patch is saved from
+  # the tree now, which holds all of CEF's patches after the update, and only
+  # CEF's: ours come out before and go into CEF after this.
+  (cd "$SRC/cef" && python3 tools/patch_updater.py --resave) ||
+    fail "CEF's patches could not be saved from the tree: see the patch updater's message above."
 
   # The version is computed from git, as make_distrib.py will do; it names
   # the archive, so a mismatch is better found now than after the build.
