@@ -1,0 +1,147 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews pull requests against Magnetite's branches: useful, low
+# noise, nothing kept or shared beyond the review itself.
+language: en-US
+tone_instructions: >-
+  Be brief and concrete. Plain English. Only comment when something is wrong,
+  risky or clearly simpler another way.
+early_access: false
+
+reviews:
+  profile: chill
+  # No automatic approvals or change requests; maintainers decide.
+  auto_approvals:
+    enabled: false
+  high_level_summary: true
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches: ["^magnetite/"]
+  path_filters:
+    - "!magnetite/LICENSE"
+    - "!magnetite/LICENSES/**"
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    title:
+      mode: warning
+      requirements: >-
+        Conventional Commits with a short subject, e.g. "fix: frameless
+        windows get no compositor title bar under Wayland". Types: feat, fix,
+        docs, refactor, test, build, ci, chore, perf.
+  path_instructions:
+    # CEF's own folders, where Magnetite's changes to CEF and Chromium are.
+    - path: "libcef/**"
+      instructions: &cef |
+        Magnetite's changes to CEF, and through CEF to Chromium (.github/README.md,
+        "Magnetite's changes"). Nothing here is compiled before it is merged, and a mistake
+        costs a build of several hours. Read the C++ as a compiler would and flag what
+        cannot build: a name that is not declared, a missing include, a signature that does
+        not match. Flag any change that breaks one of these:
+        - A change to Chromium is a CEF patch file (patch/patches/magnetite_<name>.patch,
+          paths without a/ and b/) with its entry in patch/patch.cfg. The entry is not at the
+          end of the list, where CEF adds its own.
+        - Two of Magnetite's Chromium patches do not change lines within three lines of each
+          other: CEF's patcher would no longer find the first one applied.
+        - One Linux binary runs under X11 and under Wayland. X11 calls run behind UsesX11()
+          and SUPPORTS_OZONE_X11, platform code behind its BUILDFLAG.
+        - Windows of other kinds, and the platforms a change was not made for, behave as
+          before. Where they cannot, the change's file in magnetite/patches/ says what
+          changes for them.
+        - A pointer to a window or widget that is kept across a call which can destroy it is
+          a weak pointer or has an observer.
+        - A change for the Windows build on Linux acts only when MAGNETITE_TARGET_PLATFORM is
+          set (its patch.cfg entry has that condition).
+        - CEF's own files change only where a Magnetite change needs it.
+    - path: "include/**"
+      instructions: *cef
+    - path: "libcef_dll/**"
+      instructions: *cef
+    - path: "patch/**"
+      instructions: *cef
+    - path: "tools/**"
+      instructions: *cef
+    - path: "tests/**"
+      instructions: *cef
+    - path: "magnetite/patches/**"
+      instructions: |
+        One file per change Magnetite can ask about: what it does, for which platforms and
+        how it was tried. The build lists the files' names in magnetite-patches.txt, and
+        Magnetite finds a change by that name: a file is never renamed, and a change that
+        is dropped takes its file along.
+    - path: "magnetite/tools/**"
+      instructions: |
+        The build, in bash that runs under bash 3.2 (macOS) and on Linux, with
+        `set -euo pipefail`. Flag any change that breaks one of these:
+        - A step that fails stops the build with a message that names the way out. Nothing
+          carries on to a release with a check skipped: the codec GN args, the CEF version
+          of the checkout, that our commit is based on that version's CEF commit, the
+          changes the tree was made with, the SHA-256 of each archive.
+        - CEF is checked out at CEF's own commit, from which it computes its version; our
+          changes are applied to the files, and nothing of magnetite/ or .github/ goes
+          into the tree.
+        - A release is never replaced, and it holds every platform's archive or does not
+          exist.
+        - The stages that build run code they download (Chromium's hooks and tools) and get
+          no token. gh is called only by the stages that publish.
+        - What the script downloads is pinned: CEF's checkout tool at the CEF commit,
+          depot_tools at DEPOT_TOOLS_COMMIT.
+        - No secret is printed.
+    - path: "magnetite/build-server/**"
+      instructions: |
+        Sets up a Mac whose builds end up in every Magnetite release. The script explains
+        each step, asks before anything destructive and can be run again. The runner's token
+        goes in through the environment, never on a command line. The runner runs as a user
+        without admin rights and without a login shell.
+    - path: ".github/workflows/**"
+      instructions: |
+        Workflows pin every action to a full commit SHA and start with `permissions: {}`.
+        The jobs that build run on our own machines with a read-only token, from the
+        magnetite/* branches only, after the approval of the environment "build"; only the
+        publish job may write (the release and its attestation). No workflow starts on a
+        pull request: a pull request must never reach the self-hosted runners.
+    - path: ".github/README.md"
+      instructions: |
+        Plain, short English. Facts (versions, commands, file names, times, sizes) must match
+        the script and the workflow. No marketing language.
+
+chat:
+  art: false
+  auto_reply: false
+  integrations:
+    jira:
+      usage: disabled
+    linear:
+      usage: disabled
+
+knowledge_base:
+  # No data kept between reviews (learnings, indexed issues and PRs).
+  opt_out: true
+  web_search:
+    enabled: false
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - .github/README.md
+  jira:
+    usage: disabled
+  linear:
+    usage: disabled
+  mcp:
+    usage: disabled
+  automatic_linking_mode: disabled
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
