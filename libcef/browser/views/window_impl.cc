@@ -177,6 +177,8 @@ void CefWindowImpl::Show() {
   CEF_REQUIRE_VALID_RETURN_VOID();
   if (widget_) {
     shown_as_browser_modal_ = false;
+    // A Window with a parent moves to the parent its delegate names now.
+    cef_window_view()->UpdateParent();
     widget_->Show();
   }
 }

@@ -1,0 +1,3 @@
+# window-reparent
+
+A window with a parent can get another one: each time it is shown, CEF asks its delegate for the parent again (`GetParentWindow`) and moves the window there. Magnetite moves a page from one of its windows to another this way, without loading it again. The move itself is Chromium's (`views::Widget::Reparent`), on every platform. Under Wayland it stopped before the page's subsurface, which is now made again in the new parent; that needs a change to Chromium (`patch/patches/magnetite_wayland_reparent.patch`, added by this change). Builds on `wayland-child-windows`, whose `UsesX11()` it uses. Made for Linux; macOS and Windows are untested.
