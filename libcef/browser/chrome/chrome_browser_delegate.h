@@ -57,6 +57,15 @@ class ChromeBrowserDelegate : public cef::BrowserDelegate {
       content::WebContents* inspected_web_contents,
       std::unique_ptr<content::WebContents>& devtools_contents);
 
+  static std::optional<content::WebContents*> OpenExtensionTab(
+      BrowserWindowInterface* opener,
+      const GURL& url,
+      bool active,
+      int index,
+      bool pinned);
+
+  static void ExtensionPinnedTab(content::WebContents* contents, bool pinned);
+
   // cef::BrowserDelegate methods:
   std::unique_ptr<content::WebContents> AddWebContents(
       std::unique_ptr<content::WebContents> new_contents) override;

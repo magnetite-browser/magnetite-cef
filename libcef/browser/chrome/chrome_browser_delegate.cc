@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "base/memory/weak_ptr.h"
 #include "cef/libcef/browser/browser_contents_delegate.h"
 #include "cef/libcef/browser/browser_host_base.h"
 #include "cef/libcef/browser/browser_info_manager.h"
@@ -18,15 +19,25 @@
 #include "cef/libcef/browser/devtools/devtools_window_runner.h"
 #include "cef/libcef/browser/request_context_impl.h"
 #include "cef/libcef/browser/views/browser_view_impl.h"
+#include "cef/libcef/browser/thread_util.h"
 #include "cef/libcef/browser/views/window_impl.h"
 #include "cef/libcef/common/app_manager.h"
+#include "cef/libcef/common/process_message_impl.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/tab_contents/tab_util.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
+#include "ui/base/page_transition_types.h"
+#include "url/gurl.h"
 
 ChromeBrowserDelegate::ChromeBrowserDelegate(
     Browser* browser,
@@ -198,6 +209,184 @@ Browser* ChromeBrowserDelegate::CreateDevToolsBrowser(
   auto browser = browser_host->browser();
   CHECK(browser);
   return browser;
+}
+
+// static
+std::optional<content::WebContents*> ChromeBrowserDelegate::OpenExtensionTab(
+    BrowserWindowInterface* opener,
+    const GURL& url,
+    bool active,
+    int index,
+    bool pinned) {
+  // Magnetite: a Views-hosted browser has no tab strip, so Chromium would put
+  // the tab an extension asks for in a Chrome window of its own. An
+  // application that hosts its pages in its own views then has to load the
+  // address again in a browser it made itself, and the tab the extension got
+  // back (its id, its events) is not the one the user sees. Here the tab
+  // becomes a Views-hosted popup of |opener| instead: the application gets
+  // its BrowserView in CefBrowserViewDelegate::OnPopupBrowserViewCreated and
+  // the extension's tab is the page on screen.
+  //
+  // The client is asked first, with CefLifeSpanHandler::OnBeforePopup:
+  // |popup_id| is kExtensionTabPopupId, which no popup of a page has, |frame|
+  // is the opener's main frame and the disposition says whether the tab is to
+  // be in front. |extra_info| carries the place and pinning asked for, which
+  // the question has no arguments for: kExtensionTabIndexKey (an integer, -1
+  // for no place) and kExtensionTabPinnedKey (a boolean). Both keys are taken
+  // out again before the browser is made. Returning true leaves the tab to
+  // Chromium's default, as does every other way out of here that returns no
+  // value.
+  static constexpr int kExtensionTabPopupId = -1;
+  static constexpr char kExtensionTabIndexKey[] = "magnetite_tab_index";
+  static constexpr char kExtensionTabPinnedKey[] = "magnetite_tab_pinned";
+
+  CefRefPtr<CefBrowserHostBase> opener_browser_host =
+      opener ? ChromeBrowserHostImpl::GetBrowserForBrowser(opener) : nullptr;
+  if (!opener_browser_host ||
+      !CefBrowserInfoManager::ShouldCreateViewsHostedPopup(
+          opener_browser_host, /*use_default_browser_creation=*/false)) {
+    return std::nullopt;
+  }
+
+  // Popups share the request context of their opener.
+  Profile* profile = opener->GetProfile();
+  if (CefRequestContextImpl::GetProfile(
+          opener_browser_host->request_context()) != profile) {
+    return std::nullopt;
+  }
+
+  CefBrowserCreateParams create_params;
+  create_params.client = opener_browser_host->GetClient();
+  create_params.settings = opener_browser_host->settings();
+  create_params.extra_info = opener_browser_host->browser_info()->extra_info();
+
+  auto life_span_handler = create_params.client
+                               ? create_params.client->GetLifeSpanHandler()
+                               : nullptr;
+  if (!life_span_handler) {
+    return std::nullopt;
+  }
+
+  CefWindowInfo window_info;
+  CefBrowserCreateParams::InitWindowInfo(&window_info,
+                                         opener_browser_host.get());
+
+  // The client's callback may close the opener.
+  base::WeakPtr<BrowserWindowInterface> weak_opener = opener->GetWeakPtr();
+
+  CefRefPtr<CefDictionaryValue> extra_info =
+      create_params.extra_info ? create_params.extra_info->Copy(false)
+                               : CefDictionaryValue::Create();
+  extra_info->SetInt(kExtensionTabIndexKey, index);
+  extra_info->SetBool(kExtensionTabPinnedKey, pinned);
+
+  CefPopupFeatures popup_features;
+  bool no_javascript_access = false;
+  if (life_span_handler->OnBeforePopup(
+          opener_browser_host.get(), opener_browser_host->GetMainFrame(),
+          kExtensionTabPopupId, url.spec(), CefString(),
+          active ? CEF_WOD_NEW_FOREGROUND_TAB : CEF_WOD_NEW_BACKGROUND_TAB,
+          /*user_gesture=*/false, popup_features, window_info,
+          create_params.client, create_params.settings, extra_info,
+          &no_javascript_access) ||
+      !weak_opener) {
+    return std::nullopt;
+  }
+
+  // What the client left, without the keys only meant for the question.
+  if (extra_info) {
+    extra_info->Remove(kExtensionTabIndexKey);
+    extra_info->Remove(kExtensionTabPinnedKey);
+  }
+  create_params.extra_info =
+      extra_info && extra_info->GetSize() > 0 ? extra_info : nullptr;
+
+  create_params.popup_with_views_hosted_opener = true;
+  create_params.popup_with_alloy_style_opener = false;
+
+  auto platform_delegate = CefBrowserPlatformDelegate::Create(create_params);
+  CHECK(platform_delegate);
+
+  // Expect runtime style to match.
+  CHECK(platform_delegate->IsChromeStyle());
+
+  // As CreateTargetContents does for a new tab (browser_navigator.cc).
+  content::WebContents::CreateParams contents_params(
+      profile, tab_util::GetSiteInstanceForNewTab(profile, url));
+  contents_params.initially_hidden = !active;
+  std::unique_ptr<content::WebContents> contents =
+      content::WebContents::Create(contents_params);
+  content::WebContents* new_contents = contents.get();
+  // The client's callbacks below may close the tab.
+  base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
+
+  // Create the browser host. Results in the calls to
+  // CefBrowserViewDelegate::OnPopupBrowserViewCreated and
+  // CefLifeSpanHandler::OnAfterCreated.
+  auto browser_host = CreateBrowserHostForPopup(
+      new_contents, create_params.settings, create_params.client,
+      create_params.extra_info, std::move(platform_delegate),
+      /*is_devtools_popup=*/false, opener_browser_host);
+
+  // Create a new Browser and give it ownership of the new WebContents.
+  browser_host->AddNewContents(std::move(contents), std::nullopt);
+
+  if (!weak_contents) {
+    // Closed by the client meanwhile: the tab was opened and is gone, and
+    // Chromium is not to open another one.
+    return std::optional<content::WebContents*>(nullptr);
+  }
+
+  content::NavigationController::LoadURLParams load_params(url);
+  load_params.transition_type = ui::PAGE_TRANSITION_LINK;
+  new_contents->GetController().LoadURLWithParams(load_params);
+
+  // To the extension the tab is pinned as it asked. A client that does not
+  // pin it says so with "magnetite.set-tab-pinned".
+  tabs::TabInterface* tab =
+      tabs::TabInterface::MaybeGetFromContents(new_contents);
+  BrowserWindowInterface* window =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  TabListInterface* tab_list =
+      window ? TabListInterface::From(window) : nullptr;
+  if (pinned && tab_list) {
+    tab_list->PinTab(tab->GetHandle());
+  }
+
+  return new_contents;
+}
+
+// static
+void ChromeBrowserDelegate::ExtensionPinnedTab(content::WebContents* contents,
+                                               bool pinned) {
+  // Told after the extension's call returns, so that the client is not
+  // called back from inside it.
+  CEF_POST_TASK(
+      CEF_UIT,
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> contents, bool pinned) {
+            if (!contents) {
+              return;
+            }
+            auto browser =
+                CefBrowserHostBase::GetBrowserForContents(contents.get());
+            if (!browser) {
+              return;
+            }
+            auto client = browser->GetClient();
+            auto frame = browser->GetMainFrame();
+            if (!client || !frame) {
+              return;
+            }
+            base::ListValue arguments;
+            arguments.Append(pinned);
+            CefRefPtr<CefProcessMessageImpl> message(new CefProcessMessageImpl(
+                "magnetite.tab-pinned", std::move(arguments),
+                /*read_only=*/true));
+            client->OnProcessMessageReceived(browser.get(), frame, PID_BROWSER,
+                                             message.get());
+          },
+          contents->GetWeakPtr(), pinned));
 }
 
 std::unique_ptr<content::WebContents> ChromeBrowserDelegate::AddWebContents(
@@ -650,6 +839,23 @@ std::unique_ptr<BrowserDelegate> BrowserDelegate::Create(
 
   return std::make_unique<ChromeBrowserDelegate>(browser, create_params,
                                                  opener_browser);
+}
+
+// static
+std::optional<content::WebContents*> BrowserDelegate::OpenExtensionTab(
+    BrowserWindowInterface* opener,
+    const GURL& url,
+    bool active,
+    int index,
+    bool pinned) {
+  return ChromeBrowserDelegate::OpenExtensionTab(opener, url, active, index,
+                                                 pinned);
+}
+
+// static
+void BrowserDelegate::ExtensionPinnedTab(content::WebContents* contents,
+                                         bool pinned) {
+  ChromeBrowserDelegate::ExtensionPinnedTab(contents, pinned);
 }
 
 // static
