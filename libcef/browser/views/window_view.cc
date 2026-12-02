@@ -325,6 +325,15 @@ class CaptionlessFrameView : public views::FrameView {
 
  private:
   int ResizeBorderThickness() const {
+#if BUILDFLAG(IS_LINUX)
+    // A window inside another one is placed and sized by the client, never
+    // by dragging its edges. A border would keep the outermost points from
+    // its contents, and under X11 a press there would hand the window to the
+    // window manager to resize.
+    if (widget_->parent()) {
+      return 0;
+    }
+#endif
     return (widget_->IsMaximized() || widget_->IsFullscreen()
                 ? 0
                 : kResizeBorderThickness);
