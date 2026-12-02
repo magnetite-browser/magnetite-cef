@@ -1,0 +1,28 @@
+diff --git chrome/browser/devtools/protocol/extensions_handler.cc chrome/browser/devtools/protocol/extensions_handler.cc
+--- chrome/browser/devtools/protocol/extensions_handler.cc
++++ chrome/browser/devtools/protocol/extensions_handler.cc
+@@ -187,12 +187,24 @@ protocol::DispatchResponse ExtensionsHandler::TriggerAction(
+ 
+   BrowserWindowInterface* browser =
+       extensions::browser_window_util::GetBrowserForTabContents(*web_contents);
++  // Magnetite: an error, not a crash, for a tab without a browser or an id
++  // this browser has no action for (an extension that is not loaded).
++  if (browser == nullptr) {
++    return protocol::Response::ServerError("Tab target has no browser.");
++  }
+ 
+   ExtensionsContainer* extension_container =
+       ExtensionsContainer::From(*browser);
++  if (extension_container == nullptr) {
++    return protocol::Response::ServerError("Browser has no extensions.");
++  }
+ 
+   ToolbarActionViewModel* extension_model =
+       extension_container->GetActionForId(extension_id);
++  if (extension_model == nullptr) {
++    return protocol::Response::ServerError(
++        "No action for this extension in the tab's browser.");
++  }
+ 
+   extension_model->ExecuteUserAction(
+       ExtensionActionViewModel::InvocationSource::kCdp);
