@@ -1,0 +1,3 @@
+# extension-window-type
+
+To extensions, a page's window is a "normal" window. CEF makes the browser an application hosts in its own views as one of Chromium's popup type, to leave out Chrome's controls, and the extension API passed that on: `chrome.windows` called every such window "popup", and `chrome.tabs.query({windowType: "normal"})` found no tab. An extension that looks for the active tab that way (Dark Reader) took the page for `about:blank`. With the patch such a browser counts as "normal"; a window an extension opens with `chrome.windows.create({type: "popup"})` stays "popup". A change to Chromium (`patch/patches/magnetite_extension_window_type.patch`, added by this change). The same code on every platform; not built or tried on any yet.
