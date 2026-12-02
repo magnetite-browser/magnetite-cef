@@ -89,6 +89,29 @@ class BrowserDelegate {
       content::WebContents* inspected_web_contents,
       std::unique_ptr<content::WebContents>& devtools_contents);
 
+  // Magnetite: optionally override how the tab that an extension asks for
+  // with chrome.tabs.create, or a tab of the normal window it asks for with
+  // chrome.windows.create, is opened. |opener| is the Browser the extension
+  // API chose for the tab. |index| is the place asked for among |opener|'s
+  // tabs (-1: none) and |pinned| whether the tab is to be pinned. Returns
+  // the new tab's WebContents, already owned by a new Browser and loading
+  // |url|; nullptr if the tab was opened this way and the client closed it
+  // meanwhile, so that no other tab is to be made; or no value to proceed
+  // with default tab creation.
+  static std::optional<content::WebContents*> OpenExtensionTab(
+      BrowserWindowInterface* opener,
+      const GURL& url,
+      bool active,
+      int index,
+      bool pinned);
+
+  // Magnetite: an extension pinned or unpinned the tab of |contents| with
+  // chrome.tabs.update. An application that keeps pinned tabs of its own
+  // hears of it as a process message to the browser's client that names the
+  // browser process as its source, which no renderer's message does:
+  // "magnetite.tab-pinned", with one bool argument.
+  static void ExtensionPinnedTab(content::WebContents* contents, bool pinned);
+
   virtual ~BrowserDelegate() = default;
 
   // Optionally override chrome::AddWebContents behavior. This is most often

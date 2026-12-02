@@ -1,0 +1,188 @@
+diff --git chrome/browser/extensions/api/tabs/tabs_api.cc chrome/browser/extensions/api/tabs/tabs_api.cc
+--- chrome/browser/extensions/api/tabs/tabs_api.cc
++++ chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -81,6 +81,12 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/display/screen.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+ #endif
+@@ -1131,6 +1137,95 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: the browsers an application hosts in its own views have no
++  // tab strip, and a normal window an extension asks for would be a Chrome
++  // window that the application replaces with a tab of its own, leaving the
++  // extension the id of a closed window. CEF opens each address as it opens
++  // a tab from chrome.tabs.create instead, the first from the window focused
++  // last and each further one right after the one before, so they keep
++  // their order. The window handed back is the first tab's, which stays
++  // open as the page on screen; a further address the application opens
++  // nothing for is left out. Tabs have no bounds or state of their own: a
++  // minimized window's tabs open behind the page in front, as an unfocused
++  // window's do, and the other states and bounds mean nothing for them. A
++  // window that is to take an existing tab, an empty one, an app's, one to
++  // be its creator's opener or one in a profile other than that window's
++  // goes Chromium's way, as does one whose first tab the application leaves
++  // to Chromium.
++  if (window_type == BrowserWindowInterface::TYPE_NORMAL && !urls_.empty() &&
++      !isolated_web_app_url_info_ && !set_self_as_opener_ &&
++      !is_locked_fullscreen && !(create_data_ && create_data_->tab_id)) {
++    WindowController* controller =
++        ChromeExtensionFunctionDetails(this).GetCurrentWindowController();
++    BrowserWindowInterface* opener =
++        controller ? controller->GetBrowserWindowInterface() : nullptr;
++    if (opener && opener->GetProfile() == window_profile) {
++      // As for Chromium's own windows, a minimized one is unfocused by
++      // default (a focused minimized one is refused above).
++      const bool minimized =
++          create_data_ &&
++          create_data_->state == windows::WindowState::kMinimized;
++      const bool focused = create_data_ && create_data_->focused
++                               ? *create_data_->focused
++                               : !minimized;
++      // The application is asked about each tab, and may close windows.
++      base::WeakPtr<BrowserWindowInterface> first_window;
++      base::WeakPtr<BrowserWindowInterface> previous = opener->GetWeakPtr();
++      bool taken = false;
++      for (size_t i = 0; i < urls_.size() && previous; ++i) {
++        const bool first = i == 0;
++        std::optional<content::WebContents*> contents =
++            cef::BrowserDelegate::OpenExtensionTab(
++                previous.get(), urls_[i], focused && first,
++                /*index=*/first ? -1 : 1, /*pinned=*/false);
++        if (!contents) {
++          // Left to Chromium: the first takes the whole window with it, a
++          // later one (an address the application opens nothing for) is
++          // left out.
++          if (first) {
++            break;
++          }
++          continue;
++        }
++        taken = true;
++        // Closed again by the application.
++        if (!*contents) {
++          continue;
++        }
++        ::tabs::TabInterface* tab =
++            ::tabs::TabInterface::MaybeGetFromContents(*contents);
++        BrowserWindowInterface* window =
++            tab ? tab->GetBrowserWindowInterface() : nullptr;
++        if (!window) {
++          continue;
++        }
++        if (first) {
++          first_window = window->GetWeakPtr();
++          if (focused) {
++            (*contents)->SetInitialFocus();
++          }
++        }
++        previous = window->GetWeakPtr();
++      }
++      if (taken) {
++        if (!first_window) {
++          return RespondNow(Error(ExtensionTabUtil::kNoCurrentWindowError));
++        }
++        if (first_window->GetProfile()->IsOffTheRecord() &&
++            !browser_context()->IsOffTheRecord() &&
++            !include_incognito_information()) {
++          return RespondNow(WithArguments(base::Value()));
++        }
++        return RespondNow(
++            WithArguments(ExtensionTabUtil::CreateWindowValueForExtension(
++                *first_window, extension(), WindowController::kPopulateTabs,
++                source_context_type())));
++      }
++    }
++  }
++#endif
++
+   // Create a new BrowserWindow if possible.
+   if (GetBrowserWindowCreationStatusForProfile(*window_profile) !=
+       BrowserWindowInterface::CreationStatus::kOk) {
+@@ -2799,6 +2894,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+     }
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: an application that keeps pinned tabs of its own hears of the
++  // change, and pins or unpins its page to match.
++  if (target_tab && params->update_properties.pinned) {
++    cef::BrowserDelegate::ExtensionPinnedTab(
++        original_contents, *params->update_properties.pinned);
++  }
++#endif
++
+   // TODO(rafaelw): handle setting remaining tab properties:
+   // -title
+   // -favIconUrl
+diff --git chrome/browser/extensions/open_tab_helper.cc chrome/browser/extensions/open_tab_helper.cc
+--- chrome/browser/extensions/open_tab_helper.cc
++++ chrome/browser/extensions/open_tab_helper.cc
+@@ -4,9 +4,12 @@
+ 
+ #include "chrome/browser/extensions/open_tab_helper.h"
+ 
++#include <optional>
++
+ #include "base/memory/weak_ptr.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/types/expected_macros.h"
++#include "cef/libcef/features/features.h"
+ #include "chrome/browser/extensions/api/tabs/tabs_constants.h"
+ #include "chrome/browser/extensions/browser_window_util.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+@@ -33,6 +36,10 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ #if !BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/unload_controller.h"
+@@ -186,6 +193,32 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+   // will override this default.
+   bool active = params.active.value_or(true);
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: the browser an application hosts in its own views has no tab
++  // strip, and the tab would open in a Chrome window of its own. CEF opens it
++  // as a browser of the application instead, so the tab the extension gets
++  // back is the page on screen. The application is told the index and
++  // pinning asked for, and places the tab; splitting means nothing there.
++  // The application is asked about the tab, and may close the window.
++  base::WeakPtr<BrowserWindowInterface> weak_browser = browser.GetWeakPtr();
++  if (std::optional<content::WebContents*> cef_contents =
++          cef::BrowserDelegate::OpenExtensionTab(
++              &browser, validated_url, active, params.index.value_or(-1),
++              params.pinned.value_or(false))) {
++    // Opened there and closed again by the application: no other tab.
++    if (!*cef_contents) {
++      return base::unexpected(ExtensionTabUtil::kNoCurrentWindowError);
++    }
++    if (active) {
++      (*cef_contents)->SetInitialFocus();
++    }
++    return *cef_contents;
++  }
++  if (!weak_browser) {
++    return base::unexpected(ExtensionTabUtil::kNoCurrentWindowError);
++  }
++#endif
++
+   // If index is specified, honor the value, but keep it bound to
+   // -1 <= index <= tab_strip->count() where -1 invokes the default behavior.
+   int index = params.index.value_or(-1);
