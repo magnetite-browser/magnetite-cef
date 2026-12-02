@@ -1,0 +1,15 @@
+diff --git chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.mm chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.mm
+--- chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.mm
++++ chrome/browser/ui/cocoa/touchbar/web_textfield_touch_bar_controller.mm
+@@ -26,6 +26,11 @@
+ 
+   BrowserNativeWidgetMac* native_widget = static_cast<BrowserNativeWidgetMac*>(
+       browser_view->browser_widget()->browser_native_widget());
++  // Magnetite: a browser in a CEF Views window has CEF's native widget, not
++  // Chrome's, so there is no Touch Bar controller to ask.
++  if (!native_widget) {
++    return nil;
++  }
+   return [native_widget->GetTouchBarController() webTextfieldTouchBar];
+ }
+ 
