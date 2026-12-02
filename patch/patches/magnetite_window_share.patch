@@ -1,0 +1,32 @@
+diff --git chrome/browser/media/webrtc/native_desktop_media_list.cc chrome/browser/media/webrtc/native_desktop_media_list.cc
+--- chrome/browser/media/webrtc/native_desktop_media_list.cc
++++ chrome/browser/media/webrtc/native_desktop_media_list.cc
+@@ -42,10 +42,6 @@
+ #include "ui/snapshot/snapshot_aura.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_MAC)
+-#include "components/remote_cocoa/browser/scoped_cg_window_id.h"
+-#endif
+-
+ #if BUILDFLAG(IS_WIN)
+ #include <windows.h>
+ 
+@@ -216,10 +212,13 @@
+     }
+   }
+ #elif BUILDFLAG(IS_MAC)
+-  if (!is_source_list_delegated &&
+-      remote_cocoa::ScopedCGWindowID::Get(desktop_media_id.id)) {
+-    window_id = desktop_media_id.id;
+-  }
++  // Magnetite: a window of this application is captured by ScreenCaptureKit
++  // like any other window, not through its widget's compositor. The
++  // application shows its pages in child windows of their own, which that
++  // compositor does not draw: a shared window showed none of its pages.
++  // ScreenCaptureKit records a window with its child windows, as the
++  // picker's thumbnail of it already shows. Like any other window it needs
++  // the screen recording permission then.
+ #endif
+ 
+   return window_id;
