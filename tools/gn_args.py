@@ -88,6 +88,12 @@ else:
   print('Unknown operating system platform')
   sys.exit()
 
+# Magnetite: a cross build is configured for the platform it builds for, not
+# the one it runs on (x64 only).
+if 'MAGNETITE_TARGET_PLATFORM' in os.environ:
+  platform = os.environ['MAGNETITE_TARGET_PLATFORM']
+  machine = 'amd64'
+
 _QUIET = False
 
 

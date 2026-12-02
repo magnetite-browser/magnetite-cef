@@ -841,7 +841,9 @@ def main(argv=None):
   parser = create_option_parser()
   (options, args) = parser.parse_args(args=argv)
 
-  platform = get_platform(sys.platform)
+  # Magnetite: a cross build packages for the platform it was built for.
+  platform = os.environ.get('MAGNETITE_TARGET_PLATFORM') or get_platform(
+      sys.platform)
   validation_error = validate_options(options, platform)
   if validation_error:
     print_error(validation_error)
