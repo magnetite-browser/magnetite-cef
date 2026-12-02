@@ -27,6 +27,7 @@
 #include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/webview/webview.h"
+#include "ui/views/view_utils.h"
 
 #if defined(USE_AURA)
 #include "ui/aura/window.h"
@@ -49,6 +50,22 @@ namespace {
 // Magnetite: SetThemeColor with this id, which no colour has, takes the
 // radius of the Window's corners instead of a colour.
 constexpr int kCornerRadiusId = -1;
+
+// Magnetite: SetThemeColor with this id takes the radius of the corners of
+// the pages in the Window (each views::WebView in it) instead of a colour,
+// for a page that does not fill its Window.
+constexpr int kPageCornerRadiusId = -2;
+
+// Round the page of each views::WebView in |view| and below it: its holder
+// clips the page's native view, which the View's own layer does not.
+void RoundPages(views::View* view, float radius) {
+  if (auto* web_view = views::AsViewClass<views::WebView>(view)) {
+    web_view->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(radius));
+  }
+  for (views::View* child : view->children()) {
+    RoundPages(child, radius);
+  }
+}
 #endif
 
 #if BUILDFLAG(IS_OZONE)
@@ -907,6 +924,12 @@ void CefWindowImpl::SetThemeColor(int color_id, cef_color_t color) {
       if (!IsRunningOnWayland()) {
         widget_->SetShape(nullptr);
       }
+    }
+    return;
+  }
+  if (color_id == kPageCornerRadiusId) {
+    if (root_view()) {
+      RoundPages(root_view(), static_cast<float>(color));
     }
     return;
   }
