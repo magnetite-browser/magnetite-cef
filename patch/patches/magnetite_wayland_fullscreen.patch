@@ -1,0 +1,50 @@
+diff --git ui/ozone/platform/wayland/host/wayland_bubble.cc ui/ozone/platform/wayland/host/wayland_bubble.cc
+--- ui/ozone/platform/wayland/host/wayland_bubble.cc
++++ ui/ozone/platform/wayland/host/wayland_bubble.cc
+@@ -61,6 +61,24 @@ bool WaylandBubble::IsVisible() const {
+   return !!subsurface_;
+ }
+ 
++void WaylandBubble::SetFullscreen(bool fullscreen, int64_t target_display_id) {
++  // A subsurface cannot cover the screen. It only takes the state, so that
++  // the full screen a page in it asked for is granted (it was called off at
++  // once): its client lays it over its parent and takes that into full
++  // screen.
++  if (fullscreen == fullscreen_) {
++    return;
++  }
++  const PlatformWindowState old_state = GetPlatformWindowState();
++  fullscreen_ = fullscreen;
++  delegate()->OnWindowStateChanged(old_state, GetPlatformWindowState());
++}
++
++PlatformWindowState WaylandBubble::GetPlatformWindowState() const {
++  return fullscreen_ ? PlatformWindowState::kFullScreen
++                     : WaylandWindow::GetPlatformWindowState();
++}
++
+ void WaylandBubble::SetBoundsInDIP(const gfx::Rect& bounds_dip) {
+   // TODO(crbug.com/329145822): There will be occasional visual inconsistencies
+   // when scale factor changes due to async, either the size, or the offset.
+diff --git ui/ozone/platform/wayland/host/wayland_bubble.h ui/ozone/platform/wayland/host/wayland_bubble.h
+--- ui/ozone/platform/wayland/host/wayland_bubble.h
++++ ui/ozone/platform/wayland/host/wayland_bubble.h
+@@ -28,6 +28,8 @@ class WaylandBubble final : public WaylandWindow {
+   void Show(bool inactive) override;
+   void Hide() override;
+   bool IsVisible() const override;
++  void SetFullscreen(bool fullscreen, int64_t target_display_id) override;
++  PlatformWindowState GetPlatformWindowState() const override;
+   void SetBoundsInDIP(const gfx::Rect& bounds) override;
+   void SetInputRegion(std::optional<std::vector<gfx::Rect>> region_px) override;
+   void Activate() override;
+@@ -64,6 +66,9 @@ class WaylandBubble final : public WaylandWindow {
+   // Copied from Widget::InitParams::accept_events, indicates whether this
+   // bubble traps inputs.
+   bool accept_events_ = true;
++  // Whether the widget in this bubble asked to be full screen (Magnetite: a
++  // page's browser, whose window is a bubble of the application's window).
++  bool fullscreen_ = false;
+ 
+   base::WeakPtrFactory<WaylandBubble> weak_ptr_factory_{this};
+ };
