@@ -74,6 +74,18 @@ void InitCrashReporter() {
 #endif  // BUILDFLAG(IS_WIN)
 
 bool GetColor(const cef_color_t cef_in, bool is_windowless, SkColor* sk_out) {
+#if BUILDFLAG(IS_LINUX)
+  // Magnetite: a windowed browser in a translucent window (a Window with a
+  // parent, CefWindowView::CreateWidget) may be fully transparent too. It
+  // asks with a colour whose alpha is 0 but which is not 0 itself: 0 is
+  // the unset value of CefBrowserSettings::background_color.
+  if (!is_windowless && cef_in != 0 &&
+      CefColorGetA(cef_in) == SK_AlphaTRANSPARENT) {
+    *sk_out = SK_ColorTRANSPARENT;
+    return true;
+  }
+#endif
+
   // Windowed browser colors must be fully opaque.
   if (!is_windowless && CefColorGetA(cef_in) != SK_AlphaOPAQUE) {
     return false;
