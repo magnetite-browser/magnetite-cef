@@ -1,0 +1,34 @@
+name: Chromium
+
+# Every hour: once Chromium tags a newer version of the latest release's
+# branch with fixes, start Build CEF with it (magnetite/tools/chromium-watch.sh,
+# README "New Chromium versions"). That run waits for approval like any
+# other; the run's summary here lists what the new version brings.
+
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: chromium
+
+jobs:
+  watch:
+    name: Build Chromium's newest tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # starts Build CEF
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start a build if one is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: magnetite/tools/chromium-watch.sh --dispatch
