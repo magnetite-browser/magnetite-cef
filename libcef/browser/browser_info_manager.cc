@@ -660,6 +660,18 @@ bool CefBrowserInfoManager::IsExcludedFrameHost(content::RenderFrameHost* rfh) {
     return true;
   }
 
+  // Extension views (action popups, side panels, background pages and
+  // offscreen documents) are hosted by Chrome and never get a CefBrowser.
+  // Without this, their renderer waits kNewBrowserInfoResponseTimeoutMs.
+  const auto view_type = extensions::GetViewType(rfh);
+  if ((view_type == extensions::mojom::ViewType::kExtensionPopup ||
+       view_type == extensions::mojom::ViewType::kExtensionSidePanel ||
+       view_type == extensions::mojom::ViewType::kExtensionBackgroundPage ||
+       view_type == extensions::mojom::ViewType::kOffscreenDocument) &&
+      !CefBrowserHostBase::GetBrowserForHost(rfh)) {
+    return true;
+  }
+
   return false;
 }
 
