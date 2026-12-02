@@ -9,6 +9,7 @@
 #include "base/i18n/rtl.h"
 #include "base/memory/raw_ptr.h"
 #include "cef/libcef/browser/browser_event_util.h"
+#include "cef/libcef/browser/chrome/browser_delegate.h"
 #include "cef/libcef/browser/thread_util.h"
 #include "cef/libcef/browser/views/browser_view_impl.h"
 #include "cef/libcef/browser/views/display_impl.h"
@@ -180,6 +181,8 @@ void CefWindowImpl::Show() {
     // A Window with a parent moves to the parent its delegate names now.
     cef_window_view()->UpdateParent();
     widget_->Show();
+    // Magnetite: the page shown may be its window's active tab now.
+    cef::BrowserDelegate::ExtensionWindowShownOrHidden(widget_);
   }
 }
 
@@ -214,6 +217,8 @@ void CefWindowImpl::Hide() {
   CEF_REQUIRE_VALID_RETURN_VOID();
   if (widget_) {
     widget_->Hide();
+    // Magnetite: another page may be its window's active tab now.
+    cef::BrowserDelegate::ExtensionWindowShownOrHidden(widget_);
   }
 }
 

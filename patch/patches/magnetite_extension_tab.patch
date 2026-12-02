@@ -14,7 +14,32 @@ diff --git chrome/browser/extensions/api/tabs/tabs_api.cc chrome/browser/extensi
  #if BUILDFLAG(ENABLE_EXTENSIONS)
  #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
  #endif
-@@ -1131,6 +1137,95 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
+@@ -972,12 +978,24 @@ ExtensionFunction::ResponseAction WindowsGetAllFunction::Run() {
+   WindowController::PopulateTabBehavior populate_tab_behavior =
+       extractor.populate_tabs() ? WindowController::kPopulateTabs
+                                 : WindowController::kDontPopulateTabs;
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: browsers that are the tabs of one window share its id
++  // (cef::BrowserDelegate::ExtensionWindowId); it is listed once.
++  std::vector<int> listed_window_ids;
++#endif
+   for (WindowController* controller : *WindowControllerList::GetInstance()) {
+     if (!controller->GetBrowserWindowInterface() ||
+         !windows_util::CanOperateOnWindow(this, controller,
+                                           extractor.type_filters())) {
+       continue;
+     }
++#if BUILDFLAG(ENABLE_CEF)
++    if (std::ranges::contains(listed_window_ids,
++                              controller->GetWindowId())) {
++      continue;
++    }
++    listed_window_ids.push_back(controller->GetWindowId());
++#endif
+     window_list.Append(ExtensionTabUtil::CreateWindowValueForExtension(
+         *controller->GetBrowserWindowInterface(), extension(),
+         populate_tab_behavior, source_context_type()));
+@@ -1131,6 +1149,95 @@ ExtensionFunction::ResponseAction WindowsCreateFunction::Run() {
      }
    }
  
@@ -110,7 +135,90 @@ diff --git chrome/browser/extensions/api/tabs/tabs_api.cc chrome/browser/extensi
    // Create a new BrowserWindow if possible.
    if (GetBrowserWindowCreationStatusForProfile(*window_profile) !=
        BrowserWindowInterface::CreationStatus::kOk) {
-@@ -2799,6 +2894,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+@@ -1782,6 +1889,14 @@ ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {
+   if (tab_list && !tab_list->IsThisTabListEditable()) {
+     return RespondNow(Error(ExtensionTabUtil::kTabStripNotEditableError));
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: a window whose tabs are browsers of their own closes them
++  // as tabs.remove does (cef::BrowserDelegate::ExtensionClosesWindow).
++  if (cef::BrowserDelegate::ExtensionClosesWindow(
++          window_controller->GetBrowserWindowInterface())) {
++    return RespondNow(NoArguments());
++  }
++#endif
+   window_controller->window()->Close();
+   return RespondNow(NoArguments());
+ }
+@@ -2024,18 +2139,36 @@ bool TabsQueryFunction::MatchesWindow(
+     return false;
+   }
+ 
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: browsers that are the tabs of one window share its id
++  // (cef::BrowserDelegate::ExtensionWindowId) and are that window.
++  const auto same_window = [](BrowserWindowInterface* a,
++                              BrowserWindowInterface* b) {
++    if (a == b) {
++      return true;
++    }
++    const std::optional<int> window_id =
++        cef::BrowserDelegate::ExtensionWindowId(a);
++    return window_id &&
++           window_id == cef::BrowserDelegate::ExtensionWindowId(b);
++  };
++#else
++  const auto same_window = [](BrowserWindowInterface* a,
++                              BrowserWindowInterface* b) { return a == b; };
++#endif
++
+   if (target_window_id == extension_misc::kCurrentWindowId &&
+-      candidate_browser != current_browser) {
++      !same_window(candidate_browser, current_browser)) {
+     return false;
+   }
+ 
+   if (!MatchesBool(query_info_.current_window,
+-                   candidate_browser == current_browser)) {
++                   same_window(candidate_browser, current_browser))) {
+     return false;
+   }
+ 
+   if (!MatchesBool(query_info_.last_focused_window,
+-                   candidate_browser == last_active_browser)) {
++                   same_window(candidate_browser, last_active_browser))) {
+     return false;
+   }
+ 
+@@ -2055,11 +2188,25 @@ bool TabsQueryFunction::MatchesTab(::tabs::TabInterface* candidate_tab,
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.highlighted, candidate_tab->IsSelected())) {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: of the browsers that are the tabs of one window only the one
++  // in front has its active tab (cef::BrowserDelegate::ExtensionWindowFront).
++  BrowserWindowInterface* candidate_browser =
++      candidate_tab->GetBrowserWindowInterface();
++  const bool in_front =
++      cef::BrowserDelegate::ExtensionWindowFront(candidate_browser) ==
++      candidate_browser;
++#else
++  const bool in_front = true;
++#endif
++
++  if (!MatchesBool(query_info_.highlighted,
++                   in_front && candidate_tab->IsSelected())) {
+     return false;
+   }
+ 
+-  if (!MatchesBool(query_info_.active, candidate_tab->IsActivated())) {
++  if (!MatchesBool(query_info_.active,
++                   in_front && candidate_tab->IsActivated())) {
+     return false;
+   }
+ 
+@@ -2799,6 +2946,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
      }
    }
  
@@ -126,6 +234,355 @@ diff --git chrome/browser/extensions/api/tabs/tabs_api.cc chrome/browser/extensi
    // TODO(rafaelw): handle setting remaining tab properties:
    // -title
    // -favIconUrl
+@@ -2902,6 +3058,12 @@ bool TabsUpdateFunction::UpdateActiveTab(
+     tab_list.ActivateTab(tab_list.GetTab(tab_index)->GetHandle());
+     DCHECK_EQ(tab_index, tab_list.GetActiveIndex());
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: a tab that is a browser of its own comes to the front of its
++  // window through the client (cef::BrowserDelegate::ExtensionActivatesTab).
++  cef::BrowserDelegate::ExtensionActivatesTab(
++      tab_list.GetTab(tab_index)->GetContents());
++#endif
+   return true;
+ }
+ 
+@@ -3389,6 +3551,14 @@ bool TabsRemoveFunction::RemoveTab(int tab_id, std::string* error) {
+   // nested event loop. This code path ensures that the tab is safely closed
+   // under such circumstances, whereas |TabStripModel::CloseWebContentsAt()|
+   // does not.
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: an application that keeps its tabs itself closes this one
++  // its own way (cef::BrowserDelegate::ExtensionRemovesTab); the answer
++  // still waits for the contents to go.
++  if (cef::BrowserDelegate::ExtensionRemovesTab(contents)) {
++    return true;
++  }
++#endif
+   contents->Close();
+   return true;
+ }
+diff --git chrome/browser/extensions/api/tabs/tabs_event_router.cc chrome/browser/extensions/api/tabs/tabs_event_router.cc
+--- chrome/browser/extensions/api/tabs/tabs_event_router.cc
++++ chrome/browser/extensions/api/tabs/tabs_event_router.cc
+@@ -25,6 +25,12 @@
+ #include "extensions/browser/event_router.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -79,6 +85,19 @@ bool WillDispatchTabUpdatedEvent(
+ }
+ 
+ // Updates the arguments and appropriately scrubs data for tab creation events.
++#if BUILDFLAG(ENABLE_CEF)
++// Magnetite: whether `tab` is that of a browser behind the one in front of
++// the window it is a tab of (cef::BrowserDelegate::ExtensionWindowFront).
++// Its browser's changes of the active and highlighted tab are not the
++// window's.
++bool IsBehindFront(tabs::TabInterface* tab) {
++  BrowserWindowInterface* browser =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  return browser &&
++         cef::BrowserDelegate::ExtensionWindowFront(browser) != browser;
++}
++#endif
++
+ bool WillDispatchTabCreatedEvent(
+     content::WebContents* contents,
+     bool active,
+@@ -95,6 +114,12 @@ bool WillDispatchTabCreatedEvent(
+   base::DictValue tab_value =
+       ExtensionTabUtil::CreateTabObject(contents, scrub_tab_behavior, extension)
+           .ToValue();
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: not active behind the page in front of its window
++  // (ExtensionTabUtil::CreateTabObject).
++  active = active &&
++           tab_value.FindBool(tabs_constants::kActiveKey).value_or(false);
++#endif
+   tab_value.Set(tabs_constants::kSelectedKey, active);
+   tab_value.Set(tabs_constants::kActiveKey, active);
+ 
+@@ -473,6 +498,11 @@ void TabsEventRouter::OnTabAdded(TabListInterface& tab_list,
+ 
+ void TabsEventRouter::OnActiveTabChanged(TabListInterface& tab_list,
+                                          tabs::TabInterface* tab) {
++#if BUILDFLAG(ENABLE_CEF)
++  if (IsBehindFront(tab)) {
++    return;
++  }
++#endif
+   content::WebContents* tab_contents = tab->GetContents();
+   CHECK(tab_contents);
+ 
+@@ -571,6 +601,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+     // the whole tab list is empty. Bail in this case.
+     return;
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  if (IsBehindFront(*highlighted_tabs.begin())) {
++    return;
++  }
++#endif
+ 
+   for (tabs::TabInterface* tab : highlighted_tabs) {
+     content::WebContents* web_contents = tab->GetContents();
+diff --git chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_non_android.cc chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_non_android.cc
+--- chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_non_android.cc
++++ chrome/browser/extensions/api/tabs/tabs_event_router_platform_delegate_non_android.cc
+@@ -25,6 +25,12 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ using base::Value;
+ using content::WebContents;
+ 
+@@ -77,6 +83,15 @@ void TabsEventRouterPlatformDelegate::OnBrowserActivated(
+     tabs_window_api->windows_event_router()->OnActiveWindowChanged(
+         BrowserExtensionWindowController::From(browser));
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: a browser that is a tab of a window may have come to the
++  // front of it (cef::BrowserDelegate::ExtensionWindowFrontMayHaveChanged):
++  // its tab is the window's active tab then. The window kept its id, so it
++  // was no change of the focused window.
++  if (ShouldTrackBrowser(browser)) {
++    cef::BrowserDelegate::ExtensionWindowFrontMayHaveChanged(browser);
++  }
++#endif
+ }
+ 
+ void TabsEventRouterPlatformDelegate::OnBrowserCreated(
+diff --git chrome/browser/extensions/api/tabs/windows_event_router.cc chrome/browser/extensions/api/tabs/windows_event_router.cc
+--- chrome/browser/extensions/api/tabs/windows_event_router.cc
++++ chrome/browser/extensions/api/tabs/windows_event_router.cc
+@@ -29,6 +29,12 @@
+ #include "chrome/browser/browser_process_platform_part.h"
+ #endif
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "chrome/browser/extensions/window_controller_list.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ using content::BrowserContext;
+@@ -41,6 +47,24 @@ namespace {
+ 
+ constexpr char kWindowTypesKey[] = "windowTypes";
+ 
++#if BUILDFLAG(ENABLE_CEF)
++// Magnetite: whether another window controller of the profile of
++// `window_controller` has its window id, which browsers that are the tabs of
++// one window share (cef::BrowserDelegate::ExtensionWindowId). The window
++// comes with the first of them and goes with the last.
++bool SharesWindowId(WindowController* window_controller) {
++  const int window_id = window_controller->GetWindowId();
++  for (WindowController* other : *WindowControllerList::GetInstance()) {
++    if (other != window_controller &&
++        other->profile() == window_controller->profile() &&
++        other->GetWindowId() == window_id) {
++      return true;
++    }
++  }
++  return false;
++}
++#endif
++
+ bool ControllerVisibleToListener(WindowController* window_controller,
+                                  const Extension* extension,
+                                  const base::DictValue* listener_filter) {
+@@ -204,6 +228,11 @@ void WindowsEventRouter::OnWindowControllerAdded(
+   if (!window_controller->GetBrowserWindowInterface()) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  if (SharesWindowId(window_controller)) {
++    return;
++  }
++#endif
+ 
+   base::ListValue args;
+   // Since we don't populate tab info here, the context type doesn't matter.
+@@ -228,6 +257,11 @@ void WindowsEventRouter::OnWindowControllerRemoved(
+   if (!window_controller->GetBrowserWindowInterface()) {
+     return;
+   }
++#if BUILDFLAG(ENABLE_CEF)
++  if (SharesWindowId(window_controller)) {
++    return;
++  }
++#endif
+ 
+   int window_id = window_controller->GetWindowId();
+   base::ListValue args;
+diff --git chrome/browser/extensions/browser_extension_window_controller.cc chrome/browser/extensions/browser_extension_window_controller.cc
+--- chrome/browser/extensions/browser_extension_window_controller.cc
++++ chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -52,6 +52,12 @@
+ #include "chrome/common/chrome_features.h"
+ #endif
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions {
+@@ -142,6 +148,14 @@ BrowserExtensionWindowController* BrowserExtensionWindowController::From(
+ }
+ 
+ int BrowserExtensionWindowController::GetWindowId() const {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: browsers that are the tabs of one window share its id
++  // (cef::BrowserDelegate::ExtensionWindowId).
++  if (std::optional<int> window_id =
++          cef::BrowserDelegate::ExtensionWindowId(&browser_.get())) {
++    return *window_id;
++  }
++#endif
+   return static_cast<int>(session_id_.id());
+ }
+ 
+@@ -208,9 +222,20 @@ base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(
+     const Extension* extension,
+     PopulateTabBehavior populate_tab_behavior,
+     mojom::ContextType context) const {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: the window of browsers that are the tabs of one window is
++  // the one of the tab in front, whose page is the one on screen.
++  if (const WindowController* front =
++          cef::BrowserDelegate::ExtensionWindowFrontController(
++              const_cast<BrowserExtensionWindowController*>(this));
++      front != this) {
++    return front->CreateWindowValueForExtension(
++        extension, populate_tab_behavior, context);
++  }
++#endif
+   base::DictValue dict;
+ 
+-  dict.Set(extension_misc::kId, session_id_.id());
++  dict.Set(extension_misc::kId, GetWindowId());
+   dict.Set(kWindowTypeKey, GetWindowTypeText());
+   dict.Set(kFocusedKey, window()->IsActive());
+   dict.Set(kIncognitoKey, profile()->IsOffTheRecord());
+@@ -257,6 +282,31 @@ base::DictValue BrowserExtensionWindowController::CreateWindowValueForExtension(
+ base::ListValue BrowserExtensionWindowController::CreateTabList(
+     const Extension* extension,
+     mojom::ContextType context) const {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: the tabs of a window whose tabs are browsers of their own
++  // (cef::BrowserDelegate::ExtensionWindowBrowsers) are theirs.
++  const std::vector<BrowserWindowInterface*> browsers =
++      cef::BrowserDelegate::ExtensionWindowBrowsers(&browser_.get());
++  if (browsers.size() != 1 || browsers.front() != &browser_.get()) {
++    base::ListValue window_tabs;
++    for (BrowserWindowInterface* browser : browsers) {
++      TabListInterface* browser_tabs = TabListInterface::From(browser);
++      const int count = browser_tabs ? browser_tabs->GetTabCount() : 0;
++      for (int i = 0; i < count; ++i) {
++        content::WebContents* web_contents =
++            browser_tabs->GetTab(i)->GetContents();
++        window_tabs.Append(
++            ExtensionTabUtil::CreateTabObject(
++                web_contents,
++                ExtensionTabUtil::GetScrubTabBehavior(extension, context,
++                                                      web_contents),
++                extension, browser_tabs, i)
++                .ToValue());
++      }
++    }
++    return window_tabs;
++  }
++#endif
+   base::ListValue tab_list;
+   const int tab_count = tab_list_->GetTabCount();
+ 
+diff --git chrome/browser/extensions/extension_tab_util.cc chrome/browser/extensions/extension_tab_util.cc
+--- chrome/browser/extensions/extension_tab_util.cc
++++ chrome/browser/extensions/extension_tab_util.cc
+@@ -69,6 +69,12 @@
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/ui/android/tab_model/tab_model.h"
+ #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
+@@ -327,7 +333,14 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
+     if ((controller_profile == profile ||
+          controller_profile == incognito_profile) &&
+         window_controller->GetWindowId() == window_id) {
++#if BUILDFLAG(ENABLE_CEF)
++      // Magnetite: browsers that are the tabs of one window share its id;
++      // the one in front stands for it.
++      return cef::BrowserDelegate::ExtensionWindowFrontController(
++          window_controller);
++#else
+       return window_controller;
++#endif
+     }
+   }
+ 
+@@ -348,6 +361,15 @@ int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {
+ }
+ 
+ int ExtensionTabUtil::GetWindowIdOfTab(const WebContents* web_contents) {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: the tab of a browser that is a tab of a window is in that
++  // window (cef::BrowserDelegate::ExtensionWindowId).
++  if (std::optional<int> window_id =
++          cef::BrowserDelegate::ExtensionWindowIdOfTab(
++              const_cast<WebContents*>(web_contents))) {
++    return *window_id;
++  }
++#endif
+   return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)
+       .id();
+ }
+@@ -378,6 +400,18 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   tab_object.selected = is_active;
+   tab_object.highlighted = tab_interface && tab_interface->IsSelected();
+   tab_object.pinned = tab_interface && tab_interface->IsPinned();
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: of the browsers that are the tabs of one window only the one
++  // in front has its active tab (cef::BrowserDelegate::ExtensionWindowFront).
++  if (BrowserWindowInterface* browser =
++          tab_interface ? tab_interface->GetBrowserWindowInterface()
++                        : nullptr;
++      browser && cef::BrowserDelegate::ExtensionWindowFront(browser) != browser) {
++    tab_object.active = false;
++    tab_object.selected = false;
++    tab_object.highlighted = false;
++  }
++#endif
+ 
+   tab_object.group_id = -1;
+   if (tab_interface) {
 diff --git chrome/browser/extensions/open_tab_helper.cc chrome/browser/extensions/open_tab_helper.cc
 --- chrome/browser/extensions/open_tab_helper.cc
 +++ chrome/browser/extensions/open_tab_helper.cc
@@ -186,3 +643,70 @@ diff --git chrome/browser/extensions/open_tab_helper.cc chrome/browser/extension
    // If index is specified, honor the value, but keep it bound to
    // -1 <= index <= tab_strip->count() where -1 invokes the default behavior.
    int index = params.index.value_or(-1);
+diff --git chrome/browser/extensions/window_controller_list.cc chrome/browser/extensions/window_controller_list.cc
+--- chrome/browser/extensions/window_controller_list.cc
++++ chrome/browser/extensions/window_controller_list.cc
+@@ -16,6 +16,12 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/base_window.h"
+ 
++#include "cef/libcef/features/features.h"
++
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions {
+@@ -76,6 +82,22 @@ WindowController* WindowControllerList::FindWindowForFunctionByIdWithFilter(
+     const ExtensionFunction* function,
+     int id,
+     WindowController::TypeFilter filter) const {
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: browsers that are the tabs of one window share its id
++  // (cef::BrowserDelegate::ExtensionWindowId); the one in front stands for
++  // it.
++  for (WindowController* controller : windows_) {
++    if (controller->GetWindowId() != id ||
++        !windows_util::CanOperateOnWindow(function, controller, filter)) {
++      continue;
++    }
++    WindowController* front =
++        cef::BrowserDelegate::ExtensionWindowFrontController(controller);
++    return windows_util::CanOperateOnWindow(function, front, filter)
++               ? front
++               : controller;
++  }
++#else
+   for (auto iter = windows_.begin(); iter != windows_.end(); ++iter) {
+     if ((*iter)->GetWindowId() == id) {
+       if (windows_util::CanOperateOnWindow(function, *iter, filter))
+@@ -83,6 +105,7 @@ WindowController* WindowControllerList::FindWindowForFunctionByIdWithFilter(
+       return nullptr;
+     }
+   }
++#endif
+   return nullptr;
+ }
+ 
+@@ -121,7 +144,18 @@ WindowController* WindowControllerList::CurrentWindowForFunctionWithFilter(
+     last_window = controller;
+   }
+ 
+-  return parent_window ? parent_window : last_window;
++  WindowController* current = parent_window ? parent_window : last_window;
++#if BUILDFLAG(ENABLE_CEF)
++  // Magnetite: of browsers that are the tabs of one window the one in front
++  // stands for it (cef::BrowserDelegate::ExtensionWindowFrontController).
++  if (WindowController* front =
++          cef::BrowserDelegate::ExtensionWindowFrontController(current);
++      front &&
++      windows_util::CanOperateOnWindow(function, front, filter)) {
++    current = front;
++  }
++#endif
++  return current;
+ }
+ 
+ }  // namespace extensions
