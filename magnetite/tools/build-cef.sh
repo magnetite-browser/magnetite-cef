@@ -63,6 +63,11 @@ CEF_COMMIT="${commit%%+*}"
 # purpose (git ls-remote https://chromium.googlesource.com/chromium/tools/depot_tools.git main).
 # The release notes record it.
 DEPOT_TOOLS_COMMIT="${DEPOT_TOOLS_COMMIT:-132599ebbd8d22d1b1bd5ea703a6d3bc493edd71}"
+# A commit, not a branch: a name would be another commit on another day.
+if [[ ! "$DEPOT_TOOLS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::DEPOT_TOOLS_COMMIT is not a full commit hash: $DEPOT_TOOLS_COMMIT" >&2
+  exit 1
+fi
 
 # Magnetite's changes to CEF, and through CEF to Chromium, are the commits of
 # this branch on top of CEF's commit of CEF_VERSION (README, "Magnetite's
@@ -176,6 +181,18 @@ use_depot_tools() {
 # sha256sum on Linux, shasum on macOS; each one's -c reads what the other wrote.
 sha256() {
   if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
+# Fails unless the archive $1 has the SHA-256 that the file next to it
+# ($1.sha256) names for it.
+verify_archive() {
+  local name sum recorded
+  name="$(basename "$1")"
+  sum="$(cd "$(dirname "$1")" && sha256 "$name" | cut -d' ' -f1)"
+  recorded="$(awk -v n="$name" '{ f = $2; sub(/^\*/, "", f) } f == n { print $1 }' "$1.sha256")"
+  [[ -n "$sum" && "$recorded" == "$sum" ]] ||
+    fail "$name does not have the SHA-256 that $name.sha256 names for it."
+  echo "$name: SHA-256 $sum"
 }
 
 # Free GB on the disk that holds $1.
@@ -449,7 +466,6 @@ configure() {
     fail "CEF's patches did not all go into Chromium: see the patcher's message above. The next run updates the tree again."
   fi
   cat "$OUT/args.gn"
-  check_args
   gn_defines > "$OUT/magnetite-configured"
   echo "Disk: $(disk)"
 }
@@ -529,6 +545,9 @@ build() {
     use_win_toolchain "$SRC/build/vs_toolchain.py"
     mount_win_toolchain
   fi
+  # Before every build, also of an output configured earlier: its args.gn
+  # is a file on the machine.
+  check_args
   # shellcheck disable=SC2086 # TARGETS is a list
   NINJA_STATUS="[%p %f/%t %e] " "$NINJA" -C "$OUT" -j "$(getconf _NPROCESSORS_ONLN)" $TARGETS ||
     fail "ninja failed with exit code $?."
@@ -580,18 +599,23 @@ distrib() {
       echo "machine: our own, $(host_os)"
     fi
   } > "$dist/build-info.txt"
+  # The changes of ours the tree had, for publish-local.
+  cp "$WORK/patches-applied" "$dist/changes"
   cat "$dist/build-info.txt" "$dist/$DIST_NAME.tar.bz2.sha256"
   ls -lh "$dist"
 }
 
-# Sets ARCHIVES to the archives in DIST_DIR, one per platform folder.
+# Sets ARCHIVES to this CEF version's archives in DIST_DIR, one per platform
+# folder. A folder with another version's archive (a platform built earlier
+# and not again) is left out.
 find_archives() {
-  local archive
-  ARCHIVES=""
-  for archive in "$DIST_DIR"/*/cef_binary_*_minimal.tar.bz2; do
-    if [[ -f "$archive" ]]; then ARCHIVES="$ARCHIVES $archive"; fi
+  local dir archive
+  ARCHIVES=()
+  for dir in "$DIST_DIR"/*/; do
+    archive="${dir}cef_binary_${CEF_VERSION}_$(basename "$dir")_minimal.tar.bz2"
+    if [[ -f "$archive" ]]; then ARCHIVES+=("$archive"); else echo "No archive of CEF $CEF_VERSION in $dir" >&2; fi
   done
-  [[ -n "$ARCHIVES" ]] || fail "No distribution in $DIST_DIR."
+  [[ ${#ARCHIVES[@]} -gt 0 ]] || fail "No distribution of CEF $CEF_VERSION in $DIST_DIR."
 }
 
 # Sets the step output "state": "new" when RELEASE_TAG has no release yet,
@@ -599,19 +623,25 @@ find_archives() {
 # was made). A release with other files is an error: releases are never
 # replaced, since Magnetite pins the archives' hashes.
 release_state() {
-  local assets archive name
+  local assets archive name tag
   find_archives
   if ! assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
-    --jq '.assets[] | .name + " " + .digest' 2> /dev/null)"; then
+    --jq '.assets[] | .name + " " + .digest' 2>&1)"; then
+    # Only "not found" says there is none; a request that failed says
+    # nothing.
+    [[ "$assets" == *"HTTP 404"* ]] ||
+      fail "GitHub did not say whether release $RELEASE_TAG exists: $assets. Check gh's access (gh auth status), then run this again."
     # No release; a tag of that name would be taken as it is, wherever it
     # points.
-    if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" > /dev/null 2>&1; then
+    if tag="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" 2>&1)"; then
       fail "Tag $RELEASE_TAG exists without a release. Build it again as a new revision."
     fi
+    [[ "$tag" == *"HTTP 404"* ]] ||
+      fail "GitHub did not say whether tag $RELEASE_TAG exists: $tag. Check gh's access (gh auth status), then run this again."
     output state=new
     return
   fi
-  for archive in $ARCHIVES; do
+  for archive in "${ARCHIVES[@]}"; do
     name="$(basename "$archive")"
     grep -qxF "$name sha256:$(cut -d' ' -f1 "$archive.sha256")" <<< "$assets" ||
       fail "Release $RELEASE_TAG exists without this $name. Build it again as a new revision."
@@ -619,10 +649,12 @@ release_state() {
   output state=published
 }
 
-# Is the tree in WORK this version with these changes of ours? Then there is
-# nothing to check out.
+# Is the tree in WORK this version with these changes of ours and this
+# depot_tools? Then there is nothing to check out.
 tree_is_current() {
   [[ "$(cat "$WORK/patches-applied" 2> /dev/null)" == "$(changes_id)" ]] || return 1
+  # sync sets depot_tools up at its commit.
+  [[ "$(git -C "$WORK/depot_tools" rev-parse HEAD 2> /dev/null)" == "$DEPOT_TOOLS_COMMIT" ]] || return 1
   [[ "$(use_depot_tools && python3 "$SRC/cef/tools/cef_version.py" current)" == "$CEF_VERSION" ]]
 }
 
@@ -818,7 +850,7 @@ check() {
     Darwin-arm64 | Linux-x86_64) fail "check runs on the machine a cross build (CEF_TARGET) is for, not on $OS $(uname -m)." ;;
   esac
   local dist="$DIST_DIR/$PLATFORM" out="$WORK/check" release lib name python=python3
-  (cd "$dist" && sha256 -c "$DIST_NAME.tar.bz2.sha256")
+  verify_archive "$dist/$DIST_NAME.tar.bz2"
   rm -rf "$out"
   mkdir -p "$out"
   tar -C "$out" -xjf "$dist/$DIST_NAME.tar.bz2"
@@ -855,7 +887,12 @@ publish_local() {
     fail "The tree in $WORK was made with other changes of ours or build settings than this commit has. Build it again (magnetite/tools/build-cef.sh local), then publish."
   GITHUB_REPOSITORY="$(cd "$REPO_DIR" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
   export GH_REPO="$GITHUB_REPOSITORY"
-  local state
+  local state archive
+  find_archives
+  for archive in "${ARCHIVES[@]}"; do
+    [[ "$(cat "$(dirname "$archive")/changes" 2> /dev/null)" == "$(changes_id)" ]] ||
+      fail "$(basename "$archive") was built with other changes of ours than this commit has (a later build that stopped leaves the earlier archive). Build it again (magnetite/tools/build-cef.sh local), then publish."
+  done
   state="$(release_state)"
   if [[ "$state" == state=published ]]; then
     echo "Release $RELEASE_TAG holds this file already."
@@ -868,10 +905,18 @@ publish_local() {
 # their SHA-256s: as a draft with all files, then published, so an immutable
 # release is complete.
 publish() {
-  local notes="${RUNNER_TEMP:-/tmp}/release-notes.md" origin archive dir names files=() platforms=""
+  local notes="${RUNNER_TEMP:-/tmp}/release-notes.md" origin archive dir names files=() platforms="" platform
   find_archives
-  for archive in $ARCHIVES; do
-    (cd "$(dirname "$archive")" && sha256 -c "$(basename "$archive").sha256")
+  # The workflow's release holds every platform: a release cannot take files
+  # later.
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    for platform in macosarm64 macosx64 linux64 linuxarm64 windows64; do
+      [[ -f "$DIST_DIR/$platform/cef_binary_${CEF_VERSION}_${platform}_minimal.tar.bz2" ]] ||
+        fail "No archive for $platform in $DIST_DIR: the release needs all five."
+    done
+  fi
+  for archive in "${ARCHIVES[@]}"; do
+    verify_archive "$archive"
     files+=("$archive" "$archive.sha256")
     platforms="$platforms, $(basename "$(dirname "$archive")")"
   done
@@ -885,7 +930,7 @@ publish() {
     echo "CEF $CEF_VERSION, the minimal distribution (${platforms#, }; macosarm64 is macOS on Apple silicon, macosx64 macOS on Intel, linux64 Linux on x86_64, linuxarm64 Linux on arm64, windows64 Windows on x86_64), built from source with the H.264, AAC and HEVC decoders that the official builds leave out."
     echo
     echo "$origin"
-    for archive in $ARCHIVES; do
+    for archive in "${ARCHIVES[@]}"; do
       dir="$(dirname "$archive")"
       # shellcheck disable=SC2016 # backticks for Markdown
       printf '\n### %s\n\n```\n%s\n```\n\nargs.gn:\n\n```\n%s\n```\n' \
@@ -897,7 +942,7 @@ publish() {
   # GitHub renames some characters in asset names; "+" must survive. (Read
   # whole first: grep -q stopping early would fail the pipe.)
   names="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
-  for archive in $ARCHIVES; do
+  for archive in "${ARCHIVES[@]}"; do
     grep -qxF "$(basename "$archive")" <<< "$names" || fail "The draft has no asset named $(basename "$archive")."
   done
   gh release edit "$RELEASE_TAG" --draft=false
