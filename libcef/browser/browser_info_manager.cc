@@ -26,6 +26,7 @@
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/common/url_constants.h"
+#include "extensions/browser/view_type_utils.h"
 
 namespace {
 
@@ -648,6 +649,18 @@ bool CefBrowserInfoManager::IsExcludedFrameHost(content::RenderFrameHost* rfh) {
   }
   const bool is_print_preview_dialog = IsPrintPreviewDialog(web_contents);
   if (is_print_preview_dialog) {
+    return true;
+  }
+
+  // Extension views (action popups, side panels, background pages and
+  // offscreen documents) are hosted by Chrome and never get a CefBrowser.
+  // Without this, their renderer waits kNewBrowserInfoResponseTimeoutMs.
+  const auto view_type = extensions::GetViewType(rfh);
+  if ((view_type == extensions::mojom::ViewType::kExtensionPopup ||
+       view_type == extensions::mojom::ViewType::kExtensionSidePanel ||
+       view_type == extensions::mojom::ViewType::kExtensionBackgroundPage ||
+       view_type == extensions::mojom::ViewType::kOffscreenDocument) &&
+      !CefBrowserHostBase::GetBrowserForHost(rfh)) {
     return true;
   }
 
