@@ -1,0 +1,36 @@
+diff --git chrome/browser/extensions/extension_management.cc chrome/browser/extensions/extension_management.cc
+--- chrome/browser/extensions/extension_management.cc
++++ chrome/browser/extensions/extension_management.cc
+@@ -450,6 +450,17 @@ bool ExtensionManagement::IsAllowedByUnpackedDeveloperModePolicy(
+     return true;
+   }
+ 
++  // Magnetite: started with --magnetite-keep-unpacked-extensions (the
++  // application's setting for it), an unpacked extension stays on when
++  // Developer mode is off, and the header's description does not hold.
++  // Manifest V2 extensions can only be loaded unpacked. Off by default: it
++  // also keeps on an unpacked extension that another program put into the
++  // profile.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "magnetite-keep-unpacked-extensions")) {
++    return true;
++  }
++
+   bool in_developer_mode =
+       profile_->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode);
+   return in_developer_mode;
+diff --git extensions/browser/manifest_v2_handler.cc extensions/browser/manifest_v2_handler.cc
+--- extensions/browser/manifest_v2_handler.cc
++++ extensions/browser/manifest_v2_handler.cc
+@@ -114,7 +114,10 @@ bool ShouldDisableLegacyExtensions() {
+     return false;
+   }
+ 
+-  return true;
++  // Magnetite: Manifest V2 extensions install, turn on and run as they did
++  // before Chromium switched them off; those it switched off come back on.
++  // The testing switch above no longer changes anything.
++  return false;
+ }
+ 
+ }  // namespace
