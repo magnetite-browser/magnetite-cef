@@ -138,6 +138,10 @@ class CefWindowView : public CefPanelView<views::View, CefWindowDelegate>,
   // during initialization and destruction.
   views::Widget* host_widget() const;
 
+  // Asks the delegate for the parent Window again and, if it names another
+  // one than the Widget that hosts us, makes that one our parent.
+  void UpdateParent();
+
   bool IsAlloyStyle() const { return is_alloy_style_; }
   bool IsChromeStyle() const { return !is_alloy_style_; }
 
