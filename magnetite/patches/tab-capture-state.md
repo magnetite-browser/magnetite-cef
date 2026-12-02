@@ -1,0 +1,3 @@
+# tab-capture-state
+
+Tells the client when a page starts or stops sharing a tab (`getDisplayMedia` with a tab as the source), so Magnetite can mark the shared tab. CEF has no callback for it. Chrome's tab-sharing UI registers the shared tab as mirrored while it is shared; the patch passes each change to the shared tab's client through `CefClient::OnProcessMessageReceived`, as the message `magnetite.tab-capture` with one bool argument and `PID_BROWSER` as its source, which no renderer's message has. The CEF API stays as it is, so the bindings need no change. The same code on every platform; not built or tried on any yet.
