@@ -38,8 +38,16 @@ struct GlobalRenderFrameHostId;
 class WebContents;
 }  // namespace content
 
+namespace extensions {
+class WindowController;
+}  // namespace extensions
+
 namespace gfx {
 class Rect;
+}
+
+namespace views {
+class Widget;
 }
 
 namespace web_app {
@@ -111,6 +119,77 @@ class BrowserDelegate {
   // browser process as its source, which no renderer's message does:
   // "magnetite.tab-pinned", with one bool argument.
   static void ExtensionPinnedTab(content::WebContents* contents, bool pinned);
+
+  // Magnetite: an application can show each page as a browser of its own,
+  // in a window of its own that is a child window of one of the
+  // application's windows (CefWindowDelegate::GetParentWindow). To
+  // extensions the browsers of one profile whose windows are child windows
+  // of one parent window are the tabs of one window. A browser in a window
+  // without a
+  // parent, or a DevTools one, is a window of its own as in Chromium, and
+  // for it these do what Chromium does. They are defined in
+  // extension_window.cc.
+
+  // The id extensions know the window of |browser| by: the same for every
+  // browser of its profile in its parent window, for as long as one of them
+  // is open.
+  // std::nullopt for a window of its own, whose id is the browser's.
+  static std::optional<int> ExtensionWindowId(BrowserWindowInterface* browser);
+
+  // The same for the browser of the tab of |contents|, also while it closes.
+  static std::optional<int> ExtensionWindowIdOfTab(
+      content::WebContents* contents);
+
+  // The browsers of that window with the profile of |browser|, in the order
+  // they were made.
+  static std::vector<BrowserWindowInterface*> ExtensionWindowBrowsers(
+      BrowserWindowInterface* browser);
+
+  // The browser of that window whose page is in front, the window's active
+  // tab: of the browsers shown (of all of them while none is) the one
+  // activated last.
+  static BrowserWindowInterface* ExtensionWindowFront(
+      BrowserWindowInterface* browser);
+
+  // The window controller of the browser in front of the window of
+  // |controller|'s browser. Extensions act on the window through it.
+  static extensions::WindowController* ExtensionWindowFrontController(
+      extensions::WindowController* controller);
+
+  // Another browser may be in front of the window of |browser| than when
+  // this was called last, as |browser| was activated, shown or hidden: its
+  // tab is the window's active tab then, which extensions hear of
+  // (chrome.tabs.onActivated, onHighlighted).
+  static void ExtensionWindowFrontMayHaveChanged(
+      BrowserWindowInterface* browser);
+
+  // The window |widget| was shown or hidden (CefWindow::Show, Hide). Looks
+  // at the front of the window of its browser, if it has one, once the
+  // caller is done.
+  static void ExtensionWindowShownOrHidden(views::Widget* widget);
+
+  // Magnetite: an extension activates the tab of |contents| with
+  // chrome.tabs.update. When that is a browser behind the one in front of
+  // its window, its client hears of it after the extension's call, as a
+  // process message that names the browser process as its source:
+  // "magnetite.tab-activated", without arguments. The client brings the
+  // page to the front.
+  static void ExtensionActivatesTab(content::WebContents* contents);
+
+  // Magnetite: an extension removes the tab of |contents| with
+  // chrome.tabs.remove. An application that keeps its tabs itself hears of
+  // it at once, as a process message to the browser's client that names the
+  // browser process as its source: "magnetite.tab-removed", without
+  // arguments. Returns true when the client handled it, which means it
+  // closes the browser itself; Chromium closes the tab otherwise.
+  static bool ExtensionRemovesTab(content::WebContents* contents);
+
+  // Magnetite: an extension closes the window of |browser| with
+  // chrome.windows.remove. When its tabs are browsers of their own, each one
+  // with the profile of |browser| is closed as chrome.tabs.remove closes it
+  // (ExtensionRemovesTab), and the parent window stays. Returns false for a
+  // window of its own, which Chromium closes.
+  static bool ExtensionClosesWindow(BrowserWindowInterface* browser);
 
   virtual ~BrowserDelegate() = default;
 
