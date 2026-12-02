@@ -39,42 +39,21 @@ reviews:
         windows get no compositor title bar under Wayland". Types: feat, fix,
         docs, refactor, test, build, ci, chore, perf.
   path_instructions:
-    - path: "patches/**"
-      instructions: |
-        Magnetite's changes to CEF, and through CEF to Chromium. Nothing here is compiled
-        before it is merged: the workflow builds from main only, and a mistake costs a build
-        of several hours. Read the C++ as a compiler would and flag what cannot build: a
-        name that is not declared, a missing include, a signature that does not match.
-        tools/build-cef.sh applies the patches with `git apply` in the order of their file
-        names, to CEF at the version being built. Flag any change that breaks one of these:
-        - A patch applies to more than the one CEF version it was written for. A hunk at a
-          place CEF itself keeps changing does not: the end of CEF's patch/patch.cfg, where
-          CEF adds its own patches, is such a place.
-        - A patch that needs another one comes after it in file-name order, and the README's
-          table says so.
-        - One Linux binary runs under X11 and under Wayland. X11 calls run behind UsesX11()
-          and SUPPORTS_OZONE_X11, platform code behind its BUILDFLAG.
-        - Windows of other kinds, and the platforms a patch was not made for, behave as
-          before. Where they cannot, the README's table says what changes for them.
-        - A pointer to a window or widget that is kept across a call which can destroy it
-          is a weak pointer or has an observer.
-        - A change to Chromium is a CEF patch file (patch/patches/<name>.patch, paths without
-          a/ and b/) with its entry in CEF's patch/patch.cfg, both added by the patch.
-        - Every patch has a row in the README's table that says what it changes and for
-          which platforms.
     - path: "tools/**"
       instructions: |
         The build, in bash that runs under bash 3.2 (macOS) and on Linux, with
         `set -euo pipefail`. Flag any change that breaks one of these:
         - A step that fails stops the build with a message that names the way out. Nothing
           carries on to a release with a check skipped: the codec GN args, the CEF version
-          of the checkout, the patches the tree was made with, the SHA-256 of each archive.
+          of the checkout, the commit of our changes the tree was made with and its base,
+          the SHA-256 of each archive.
         - A release is never replaced, and it holds every platform's archive or does not
           exist.
         - The stages that build run code they download (Chromium's hooks and tools) and get
           no token. gh is called only by the stages that publish.
         - What the script downloads is pinned: CEF's checkout tool at the CEF commit,
-          depot_tools at DEPOT_TOOLS_COMMIT.
+          depot_tools at DEPOT_TOOLS_COMMIT, our changes to CEF (the fork
+          magnetite-browser/cef) at CEF_FORK_COMMIT.
         - No secret is printed.
     - path: "build-server/**"
       instructions: |

@@ -30,9 +30,9 @@
 # machine of our own").
 #
 # Settings come from the environment: CEF_VERSION (required), CEF_REVISION,
-# DEPOT_TOOLS_COMMIT, CEF_WORK for the folder to build in (default ~/cef, for
-# CEF_TARGET=windows64 ~/cef-windows64) and CEF_FRESH=true to delete that
-# folder first.
+# DEPOT_TOOLS_COMMIT, CEF_FORK_COMMIT, CEF_WORK for the folder to build in
+# (default ~/cef, for CEF_TARGET=windows64 ~/cef-windows64) and
+# CEF_FRESH=true to delete that folder first.
 # Written for bash 3.2, the bash of macOS.
 #
 # Based on OpenArch's scripts/cef-codecs.sh
@@ -63,6 +63,18 @@ CEF_COMMIT="${commit%%+*}"
 # purpose (git ls-remote https://chromium.googlesource.com/chromium/tools/depot_tools.git main).
 # The release notes record it.
 DEPOT_TOOLS_COMMIT="${DEPOT_TOOLS_COMMIT:-132599ebbd8d22d1b1bd5ea703a6d3bc493edd71}"
+
+# Magnetite's changes to CEF, and through CEF to Chromium: a commit of our
+# fork of CEF (MAGNETITE.md there), based on the CEF commit of CEF_VERSION.
+# The build checks out CEF's commit, from which CEF computes its version, and
+# applies the difference to this one (sync). A change there is pinned here
+# by a pull request.
+CEF_FORK_URL=https://github.com/magnetite-browser/cef.git
+CEF_FORK_COMMIT="${CEF_FORK_COMMIT:-577b463a440466bcf67cd1db14953e020d969a9b}"
+if [[ ! "$CEF_FORK_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::CEF_FORK_COMMIT is not a full commit hash: $CEF_FORK_COMMIT" >&2
+  exit 1
+fi
 
 # What differs between the platforms:
 #   ARCH         CEF's name for the architecture: automate-git.py's and
@@ -109,8 +121,10 @@ case "$OS-$(uname -m):$CEF_TARGET" in
     # Chromium's cross build (docs/win_cross.md). Its tools for the build
     # machine use the Debian sysroot, GN's default.
     PLATFORM_GN="target_os=win" CROSS_OS=win
-    # CEF's tools take the platform from the machine they run on; with
-    # patches/cross/ they take it from here.
+    # CEF's tools take the platform from the machine they run on; with our
+    # changes for this build (commits "build(windows): …" in our fork) they
+    # take it from here, and CEF's patcher applies our Chromium patches for
+    # it only when it is set.
     export MAGNETITE_TARGET_PLATFORM=windows
     # The Windows SDK that Chromium's build/vs_toolchain.py asks for
     # (SDK_VERSION) and GitHub's Windows image lacks: Microsoft's installer
@@ -141,10 +155,6 @@ fi
 # <the toolchain Chromium asks for>/<the package's hash>.zip. Next to the
 # tree, so CEF_FRESH leaves it.
 WIN_TOOLCHAIN="$WORK-toolchain"
-# patches/ and, for a build for another system, the changes to CEF's tools
-# on top.
-PATCHES=("$REPO_DIR"/patches/*.patch)
-if [[ -n "$CROSS_OS" ]]; then PATCHES+=("$REPO_DIR"/patches/cross/*.patch); fi
 SRC="$WORK/chromium/src"
 OUT="$SRC/out/Release_GN_$ARCH"
 NINJA="$SRC/third_party/ninja/ninja"
@@ -225,12 +235,12 @@ ffmpeg_branding = "Chrome"
 media_use_openh264 = true
 rtc_use_h264 = true'
 
-# Brings the tree in WORK to CEF_VERSION with patches/ applied. The first
-# time that is a full checkout of Chromium with its git history, which an
-# update needs. After that it is an update in place: git rewrites only the
-# files that differ between the versions, and ninja builds only what depends
-# on them. configure comes after it, for each platform that builds in the
-# tree.
+# Brings the tree in WORK to CEF_VERSION with our changes (CEF_FORK_COMMIT)
+# applied. The first time that is a full checkout of Chromium with its git
+# history, which an update needs. After that it is an update in place: git
+# rewrites only the files that differ between the versions, and ninja builds
+# only what depends on them. configure comes after it, for each platform that
+# builds in the tree.
 sync() {
   echo "CEF $CEF_VERSION: branch $CEF_BRANCH, commit $CEF_COMMIT"
   mkdir -p "$WORK"
@@ -283,7 +293,7 @@ sync() {
   fi
 
   # Our own changes to Chromium come out first: the magnetite_* patches that
-  # patches/ adds to CEF's list. CEF's tool takes out the patches of CEF's
+  # our changes add to CEF's list. CEF's tool takes out the patches of CEF's
   # list as git has it, which the reset below brings back, so ours would stay
   # in Chromium through the update. A file that CEF patches as well is then
   # restored and the others are not, and putting the patch back fails as
@@ -310,7 +320,7 @@ sync() {
   fi
 
   # The update below wants CEF's files as git has them: take the last
-  # build's patches/ out again.
+  # build's changes out again.
   if [[ -d "$SRC/cef" ]]; then
     git -C "$SRC/cef" reset --quiet --hard
     git -C "$SRC/cef" clean --quiet -fd
@@ -361,16 +371,31 @@ sync() {
     "$SRC/cef/CHROMIUM_BUILD_COMPATIBILITY.txt" > "$WORK/cef-chromium-version"
   [[ -s "$WORK/cef-chromium-version" ]] || fail "No chromium_checkout in CEF's CHROMIUM_BUILD_COMPATIBILITY.txt."
 
-  # Magnetite's own changes to CEF (patches/, see the README), before CEF's
-  # files are translated and configured. They change no commit, so the
-  # version stays the one checked above.
-  local patch
-  for patch in "${PATCHES[@]}"; do
-    echo "Applying $(basename "$patch")"
-    git -C "$SRC/cef" apply "$patch" || fail "$(basename "$patch") does not apply to CEF $CEF_VERSION."
-  done
+  # Magnetite's own changes to CEF, before CEF's files are translated and
+  # configured. They change no commit, so the version stays the one checked
+  # above.
+  apply_our_changes
 
-  patches_hash > "$WORK/patches-applied"
+  echo "$CEF_FORK_COMMIT" > "$WORK/patches-applied"
+}
+
+# Applies Magnetite's changes (CEF_FORK_COMMIT) to the CEF checkout in
+# SRC/cef: the difference between CEF's commit (HEAD) and ours, applied to
+# the files, so HEAD and with it CEF's version stay CEF's. The difference
+# holds our changes only, as long as our commit is based on HEAD and on no
+# newer commit of CEF's branch; anything else stops the build.
+apply_our_changes() {
+  echo "Applying our changes to CEF: $CEF_FORK_COMMIT"
+  git -C "$SRC/cef" fetch --quiet --no-tags "$CEF_FORK_URL" "+$CEF_FORK_COMMIT:refs/magnetite/fork" ||
+    fail "Cannot fetch $CEF_FORK_COMMIT from $CEF_FORK_URL: see git's message above."
+  local base
+  base="$(git -C "$SRC/cef" merge-base refs/magnetite/fork "origin/$CEF_BRANCH")" ||
+    fail "No common commit of $CEF_FORK_COMMIT and CEF's branch (origin/$CEF_BRANCH in $SRC/cef)."
+  [[ "$base" == "$(git -C "$SRC/cef" rev-parse HEAD)" ]] ||
+    fail "Our commit $CEF_FORK_COMMIT is based on CEF's commit $base, not on the commit of CEF $SHORT_VERSION ($CEF_COMMIT). Build the CEF version it is based on, or pin a commit of ours based on this one."
+  git -C "$SRC/cef" -c diff.noprefix=false diff --no-color --no-ext-diff --binary HEAD refs/magnetite/fork |
+    git -C "$SRC/cef" apply --whitespace=nowarn ||
+    fail "Our changes ($CEF_FORK_COMMIT) do not apply to CEF $CEF_VERSION as the update left it: see git's message above."
 }
 
 # What automate-git.py does before it builds, for this platform's build
@@ -402,12 +427,6 @@ configure() {
   check_args
   gn_defines > "$OUT/magnetite-configured"
   echo "Disk: $(disk)"
-}
-
-# One hash over PATCHES: what a tree was made with. A tree kept from a build
-# with other patches is updated again.
-patches_hash() {
-  cat "${PATCHES[@]}" | sha256 | cut -d' ' -f1
 }
 
 # depot_tools in WORK at DEPOT_TOOLS_COMMIT.
@@ -503,9 +522,15 @@ distrib() {
   (cd "$SRC/cef/tools" && python3 make_distrib.py --output-dir="$out" --ninja-build \
     "--$ARCH-build" --minimal --no-symbols --no-docs --no-archive)
   [[ -d "$out/$DIST_NAME/Release" ]] || fail "Expected $DIST_NAME/Release, got: $(ls "$out")"
-  # Which of our patches this build has, one file name a line, next to the
-  # library: Magnetite reads from it what its CEF can do (Wayland).
-  (cd "$REPO_DIR/patches" && ls -- *.patch) > "$out/$DIST_NAME/Release/magnetite-patches.txt"
+  # Which of our changes this build has, one a line as `<name>.patch`, next
+  # to the library: Magnetite reads from it what its CEF can do (Wayland).
+  # Each change it can ask about has its file magnetite/patches/<name>.md.
+  local change
+  for change in "$SRC"/cef/magnetite/patches/*.md; do
+    [[ -f "$change" ]] || fail "No file in $SRC/cef/magnetite/patches: the tree has none of our changes."
+    change="$(basename "$change" .md)"
+    echo "$change.patch"
+  done > "$out/$DIST_NAME/Release/magnetite-patches.txt"
   # COPYFILE_DISABLE: no ._ files from macOS' tar.
   COPYFILE_DISABLE=1 tar -C "$out" -cjf "$out/$DIST_NAME.tar.bz2" "$DIST_NAME"
   mv "$out/$DIST_NAME.tar.bz2" "$dist/"
@@ -513,6 +538,7 @@ distrib() {
   cp "$OUT/args.gn" "$dist/args.gn"
   # What else went into it, for the release notes.
   {
+    echo "Magnetite's changes ${CEF_FORK_URL%.git}/commit/$(cat "$WORK/patches-applied")"
     echo "depot_tools $(git -C "$WORK/depot_tools" rev-parse HEAD)"
     if [[ "$(cat "$WORK/cef-chromium-version")" != "$CHROMIUM_VERSION" ]]; then
       echo "Chromium $CHROMIUM_VERSION; CEF $SHORT_VERSION was made for $(cat "$WORK/cef-chromium-version")"
@@ -569,10 +595,10 @@ release_state() {
   output state=published
 }
 
-# Is the tree in WORK this version with these patches? Then there is nothing
-# to check out.
+# Is the tree in WORK this version with these changes of ours? Then there is
+# nothing to check out.
 tree_is_current() {
-  [[ "$(cat "$WORK/patches-applied" 2> /dev/null)" == "$(patches_hash)" ]] || return 1
+  [[ "$(cat "$WORK/patches-applied" 2> /dev/null)" == "$CEF_FORK_COMMIT" ]] || return 1
   [[ "$(use_depot_tools && python3 "$SRC/cef/tools/cef_version.py" current)" == "$CEF_VERSION" ]]
 }
 
@@ -792,8 +818,8 @@ publish_local() {
   GITHUB_SHA="$(git -C "$REPO_DIR" rev-parse HEAD)"
   [[ "$GITHUB_SHA" == "$(git -C "$REPO_DIR" rev-parse FETCH_HEAD)" ]] ||
     fail "This checkout is not at origin's main; the release would name a commit nobody can see there."
-  { [[ "$(cat "$WORK/patches-applied" 2> /dev/null)" == "$(patches_hash)" ]] && is_configured; } ||
-    fail "The tree in $WORK was made with other patches or build settings than this commit has. Build it again (tools/build-cef.sh local), then publish."
+  { [[ "$(cat "$WORK/patches-applied" 2> /dev/null)" == "$CEF_FORK_COMMIT" ]] && is_configured; } ||
+    fail "The tree in $WORK was made with other changes of ours (CEF_FORK_COMMIT) or build settings than this commit has. Build it again (tools/build-cef.sh local), then publish."
   GITHUB_REPOSITORY="$(cd "$REPO_DIR" && gh repo view --json nameWithOwner --jq .nameWithOwner)"
   export GH_REPO="$GITHUB_REPOSITORY"
   local state
