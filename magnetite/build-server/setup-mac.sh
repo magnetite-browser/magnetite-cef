@@ -367,7 +367,9 @@ fi
 sudo dscl . create "/Users/$BUILDER" UserShell /usr/bin/false
 [[ -d "$BUILDER_HOME" ]] || sudo createhomedir -c -u "$BUILDER" >/dev/null
 if id -Gn "$BUILDER" | tr ' ' '\n' | grep -qx admin; then
-  warn "'$BUILDER' has admin rights; remove them in System Settings → Users & Groups."
+  warn "'$BUILDER' has admin rights: builds run code they download and must not have them."
+  warn "Remove them in System Settings → Users & Groups, then run this script again."
+  exit 1
 fi
 sudo -u "$BUILDER" mkdir -p "$BUILDER_HOME/Library/Logs"
 pause

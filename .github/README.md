@@ -255,9 +255,10 @@ magnetite/tools/build-cef.sh publish-local      # create the release
   checkout to be its branch as it is on GitHub, with nothing changed, because
   the release notes name the commit. Another build of a released version
   needs a revision (`export CEF_REVISION=2`), as with the workflow. It
-  releases every archive in `CEF_WORK/cef-distrib`, which on a machine that
-  builds two platforms (below) can be an older one's, and a release cannot
-  take files later: prefer the workflow, which releases all of them.
+  releases every archive of this CEF version in `CEF_WORK/cef-distrib`, each
+  built with the changes this commit has, or it stops. That is what this
+  machine built, not all five platforms, and a release cannot take files
+  later: prefer the workflow, which releases all of them or none.
 
 Build releases only on a machine you would trust with Magnetite's signing
 key: what it builds ends up in every Magnetite release.
