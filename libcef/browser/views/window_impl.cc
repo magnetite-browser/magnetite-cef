@@ -21,7 +21,9 @@
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/test/ui_controls.h"
 #include "ui/compositor/compositor.h"
+#include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/webview/webview.h"
@@ -42,6 +44,12 @@
 #endif
 
 namespace {
+
+#if BUILDFLAG(IS_LINUX)
+// Magnetite: SetThemeColor with this id, which no colour has, takes the
+// radius of the Window's corners instead of a colour.
+constexpr int kCornerRadiusId = -1;
+#endif
 
 #if BUILDFLAG(IS_OZONE)
 // Returns true if running on the Wayland platform.
@@ -883,6 +891,26 @@ void CefWindowImpl::RemoveAllAccelerators() {
 
 void CefWindowImpl::SetThemeColor(int color_id, cef_color_t color) {
   CEF_REQUIRE_VALID_RETURN_VOID();
+#if BUILDFLAG(IS_LINUX)
+  if (color_id == kCornerRadiusId) {
+    // Rounds everything the Window shows, the page's own layers included.
+    // Outside the corners a Window with a parent shows that parent
+    // (CefWindowView::CreateWidget makes it translucent).
+    if (widget_ && widget_->GetLayer()) {
+      ui::Layer* layer = widget_->GetLayer();
+      layer->SetRoundedCornerRadius(
+          gfx::RoundedCornersF(static_cast<float>(color)));
+      layer->SetIsFastRoundedCorner(color != 0);
+      // An X11 window without a compositing manager cannot be translucent
+      // and is cut to its corners instead (CaptionlessFrameView::
+      // GetWindowMask). Setting no shape makes X11 ask for that mask again.
+      if (!IsRunningOnWayland()) {
+        widget_->SetShape(nullptr);
+      }
+    }
+    return;
+  }
+#endif
   if (root_view()) {
     view_util::SetColor(root_view(), color_id, color);
   }

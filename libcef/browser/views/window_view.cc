@@ -24,6 +24,7 @@
 #include "ui/base/hit_test.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+#include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/widget/widget.h"
@@ -239,7 +240,28 @@ class CaptionlessFrameView : public views::FrameView {
   }
 
   void GetWindowMask(const gfx::Size& size, SkPath* window_mask) override {
-    // Nothing to do here.
+#if BUILDFLAG(IS_LINUX)
+    // Magnetite: a Window with round corners (CefWindowImpl::SetThemeColor)
+    // shows its parent outside them only if it is translucent. An X11 window
+    // is not without a compositing manager and would show its background
+    // there, so X11 cuts it to this mask instead (without anti-aliasing).
+    // X11 only: on Wayland the mask would clip what the window paints, and
+    // ShouldWindowContentsBeTransparent would ask for it again.
+    if (ui::OzonePlatform::GetPlatformNameForTest() == "wayland" ||
+        widget_->ShouldWindowContentsBeTransparent()) {
+      return;
+    }
+    const ui::Layer* layer = widget_->GetLayer();
+    const float radius = layer ? layer->rounded_corner_radii().upper_left() : 0;
+    const SkRect bounds = SkRect::MakeWH(size.width(), size.height());
+    if (radius > 0) {
+      *window_mask = SkPath::RRect(bounds, radius, radius);
+      shaped_ = true;
+    } else if (shaped_) {
+      // Given no mask, X11 keeps the window's last shape.
+      *window_mask = SkPath::Rect(bounds);
+    }
+#endif
   }
 
   void ResetWindowControls() override {
@@ -305,6 +327,11 @@ class CaptionlessFrameView : public views::FrameView {
 
   // The bounds of the client view, in this view's coordinates.
   gfx::Rect client_view_bounds_;
+
+#if BUILDFLAG(IS_LINUX)
+  // Magnetite: whether GetWindowMask has cut this window to round corners.
+  bool shaped_ = false;
+#endif
 };
 
 BEGIN_METADATA(CaptionlessFrameView)
@@ -653,6 +680,15 @@ void CefWindowView::CreateWidget(gfx::AcceleratedWidget parent_widget) {
   }
 
   params.delegate->SetCanResize(can_resize);
+
+#if BUILDFLAG(IS_LINUX)
+  // Magnetite: a frameless Window with a parent can get round corners
+  // (CefWindowImpl::SetThemeColor), and shows the parent outside them. For
+  // that it is translucent from the start: Views makes it opaque otherwise.
+  if (is_frameless_ && host_widget) {
+    params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
+  }
+#endif
 
 #if BUILDFLAG(IS_WIN)
   if (is_frameless_) {
