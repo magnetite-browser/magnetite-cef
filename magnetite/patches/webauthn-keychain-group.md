@@ -1,0 +1,3 @@
+# webauthn-keychain-group
+
+The Touch ID authenticator for passkeys keeps its credentials in a keychain access group, and runs only in an app entitled to that group. Chromium names the group at build time after its own team and bundle identifier, which an app that embeds the framework cannot be entitled to. With the patch the group is the running app's application identifier (the `com.apple.application-identifier` entitlement of its signature) with `.webauthn`; an app signed without that entitlement gets Chromium's group as before, and no Touch ID authenticator. A change to Chromium (`patch/patches/magnetite_webauthn_keychain_group.patch`, added by this change). macOS only.
