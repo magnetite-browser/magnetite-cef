@@ -4,6 +4,7 @@
 
 #include "cef/libcef/browser/global_preference_manager_impl.h"
 
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/field_trial_list_including_low_anonymity.h"
 #include "base/strings/string_util.h"
 #include "cef/libcef/browser/context.h"
@@ -12,8 +13,13 @@
 #include "cef/libcef/common/api_version_util.h"
 #include "chrome/browser/about_flags.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "components/variations/synthetic_trials_active_group_id_provider.h"
 #include "components/webui/flags/pref_service_flags_storage.h"
+#include "content/public/browser/storage_partition.h"
+#include "services/network/public/mojom/clear_data_filter.mojom.h"
+#include "services/network/public/mojom/network_context.mojom.h"
 
 namespace {
 
@@ -23,6 +29,32 @@ std::string GetActiveGroupNameAsString(
   std::string result = group.trial_name + ":" + group.group_name;
   base::ReplaceChars(result, "-", kNonBreakingHyphenUTF8, &result);
   return result;
+}
+
+// Magnetite: the name a client sets on the global preference manager, to any
+// value, to have every network context of every loaded profile (its
+// off-the-record ones included) forget the host names it has resolved and
+// close its idle connections, as "Clear host cache" and "Flush socket pools"
+// on chrome://net-internals do for one profile. Unlike a change of the DNS
+// configuration, this also works where policy keeps Secure DNS off. There is
+// no such preference; nothing is stored.
+constexpr char kClearHostCaches[] = "magnetite.clear_host_caches";
+
+void ClearHostCaches() {
+  for (Profile* profile :
+       g_browser_process->profile_manager()->GetLoadedProfiles()) {
+    std::vector<Profile*> profiles = profile->GetAllOffTheRecordProfiles();
+    profiles.push_back(profile);
+    for (Profile* each : profiles) {
+      each->ForEachLoadedStoragePartition(
+          [](content::StoragePartition* partition) {
+            network::mojom::NetworkContext* context =
+                partition->GetNetworkContext();
+            context->ClearHostCache(/*filter=*/nullptr, base::NullCallback());
+            context->CloseIdleConnections(base::NullCallback());
+          });
+    }
+  }
 }
 
 }  // namespace
@@ -54,6 +86,10 @@ bool CefGlobalPreferenceManagerImpl::SetPreference(const CefString& name,
                                                    CefRefPtr<CefValue> value,
                                                    CefString& error) {
   CEF_REQUIRE_UIT_RETURN(false);
+  if (name.ToString() == kClearHostCaches) {
+    ClearHostCaches();
+    return true;
+  }
   return pref_helper::SetPreference(g_browser_process->local_state(), name,
                                     value, error);
 }
