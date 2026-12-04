@@ -346,3 +346,30 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: magnetite/tools/build-cef.sh publish
 
+
+  # Magnetite pins the release right away: its Chromium workflow opens the
+  # pull request (README, "New Chromium versions"). Its hourly schedule would
+  # find the release too, but GitHub runs it far less often. Our token works
+  # in this repository only, so the GitHub App's token starts it.
+  pin:
+    name: Have Magnetite pin it
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: The GitHub App's token for magnetite
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MAGNETITE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.MAGNETITE_BOT_PRIVATE_KEY }}
+          repositories: magnetite
+          permission-actions: write
+
+      - name: Start Magnetite's Chromium workflow
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_REPO: ${{ github.repository_owner }}/magnetite
+        run: gh workflow run chromium.yml
