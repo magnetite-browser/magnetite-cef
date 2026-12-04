@@ -207,8 +207,15 @@ commits the new version brings.
   commit, and mails a warning first. Turn the workflow on again under
   Actions → Chromium.
 
-Once the release is out, Magnetite's own Chromium workflow opens the pull
-request that pins it.
+Once the release is out, Build CEF's last job (pin) starts Magnetite's own
+Chromium workflow, which opens the pull request that pins it. A token of
+this repository works in this repository only, so the job takes the token of
+the organisation's GitHub App, installed on `magnetite` with access to
+actions, contents and pull requests: its client ID is the variable
+`MAGNETITE_BOT_CLIENT_ID`, its private key the secret
+`MAGNETITE_BOT_PRIVATE_KEY`, both of the organisation for `magnetite` and
+`magnetite-cef`. Without them the release is still made, and Magnetite's
+hourly schedule pins it later.
 
 ### Build settings
 
