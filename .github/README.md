@@ -2,8 +2,8 @@
 
 The build of the Chromium Embedded Framework (CEF) that the
 [Magnetite](https://github.com/magnetite-browser/magnetite) browser ships:
-CEF as its official builds are, plus the H.264, AAC and HEVC decoders those
-leave out. Without them, sites that serve only these formats do not play.
+CEF as its official builds are, with H.264, AAC and HEVC, which those leave
+out. Without them, sites that serve only these formats do not play.
 
 This repository is CEF's own (its files and history, from
 [chromiumembedded/cef](https://github.com/chromiumembedded/cef)) with
@@ -228,11 +228,19 @@ Chromium's Debian sysroot, `use_sysroot=true is_cfi=false`) and adds:
   (`media_use_openh264`, `rtc_use_h264`). WebRTC needs it to send H.264 at
   all: without it, it does not offer the hardware encoder either (seen: a
   screen shared in a Microsoft Teams call did not arrive).
+  Who decodes what: H.264 the system's decoder where there is one, FFmpeg's
+  otherwise; HEVC only the system's. AAC is decoded by the system on macOS
+  (AudioToolbox) and on Linux (the libavcodec installed there), and the
+  library has no AAC decoder on these two: the change
+  [`system-aac`](../magnetite/patches/system-aac.md). On Windows FFmpeg's
+  decoder decodes AAC.
 - `symbol_level=0`: no debug symbols.
 - `treat_warnings_as_errors=false`: a newer macOS SDK than Chromium was
   tested with must not stop the build.
 
-Before building, it checks that GN resolved the codec args as intended.
+Before building, it checks that GN resolved the codec args as intended. After
+building, it looks into the library for macOS or Linux and stops if FFmpeg's
+own AAC decoder is in it.
 
 ## Building on a machine of our own
 

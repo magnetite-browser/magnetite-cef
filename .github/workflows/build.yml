@@ -2,8 +2,8 @@ name: Build CEF
 run-name: CEF ${{ inputs.cef_version }}
 
 # Builds CEF for macOS on Apple silicon and on Intel, Linux on x86_64 and on
-# arm64, and Windows on x86_64 from source with the H.264, AAC and HEVC
-# decoders the official builds leave out, and publishes the five minimal
+# arm64, and Windows on x86_64 from source with H.264, AAC and HEVC, which
+# the official builds leave out, and publishes the five minimal
 # distributions as the release <version> (156.0.26) with their SHA-256s and
 # signed provenance attestations. It builds and releases from the branches
 # magnetite/<CEF branch> only, each for the CEF version it is based on. The
