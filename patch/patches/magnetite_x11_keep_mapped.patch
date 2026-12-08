@@ -1,0 +1,229 @@
+diff --git ui/ozone/platform/x11/x11_window.cc ui/ozone/platform/x11/x11_window.cc
+index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca7811f950fda 100644
+--- ui/ozone/platform/x11/x11_window.cc
++++ ui/ozone/platform/x11/x11_window.cc
+@@ -508,6 +508,11 @@ void X11Window::Show(bool inactive) {
+     return;
+   }
+ 
++  if (hidden_while_mapped_) {
++    ShowWhileMapped(inactive);
++    return;
++  }
++
+   Map(inactive);
+ }
+ 
+@@ -519,11 +524,100 @@ void X11Window::Hide() {
+   // Make sure no resize task will run after the window is unmapped.
+   CancelResize();
+ 
+-  connection_->WithdrawWindow(xwindow_);
++  if (keep_mapped_while_hidden_) {
++    HideWhileMapped();
++  } else {
++    connection_->WithdrawWindow(xwindow_);
++  }
+   window_mapped_in_client_ = false;
+   map_pending_ = false;
+ }
+ 
++// Magnetite: the window stays mapped, so the window manager plays no close
++// effect now and no open effect when it is shown again. Cut to an empty shape
++// it shows nothing and takes no pointer input. It asks for no keyboard focus
++// meanwhile, and the window manager leaves it out of task bars, pagers and
++// window switchers.
++void X11Window::HideWhileMapped() {
++  hidden_while_mapped_ = true;
++  for (auto kind : {x11::Shape::Sk::Bounding, x11::Shape::Sk::Input}) {
++    connection_->shape().Rectangles(x11::Shape::RectanglesRequest{
++        .operation = x11::Shape::So::Set,
++        .destination_kind = kind,
++        .ordering = x11::ClipOrdering::YXBanded,
++        .destination_window = xwindow_,
++    });
++  }
++
++  x11::WmHints hints = {};
++  connection_->GetWmHints(xwindow_, &hints);
++  hints.flags |= x11::WM_HINT_INPUT;
++  hints.input = false;
++  connection_->SetWmHints(xwindow_, hints);
++
++  hidden_wm_states_.clear();
++  for (const char* name :
++       {"_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
++        "_KDE_NET_WM_STATE_SKIP_SWITCHER"}) {
++    x11::Atom state = x11::GetAtom(name);
++    if (!HasWMSpecProperty(window_properties_, state)) {
++      ui::SetWMSpecState(xwindow_, true, state, x11::Atom::None);
++      hidden_wm_states_.push_back(state);
++    }
++  }
++
++  ReleaseCapture();
++
++  // A withdrawn window loses the keyboard; this one keeps it until another
++  // window takes it. It hands the keyboard to its transient parent, as a
++  // window manager would; the focus events that follow make it inactive
++  // (OnFocusEvent).
++  if (has_window_focus_) {
++    ActivateTransientParent();
++  }
++}
++
++void X11Window::ShowWhileMapped(bool inactive) {
++  hidden_while_mapped_ = false;
++  window_mapped_in_client_ = true;
++  ignore_keyboard_input_ = inactive;
++
++  for (x11::Atom state : hidden_wm_states_) {
++    ui::SetWMSpecState(xwindow_, false, state, x11::Atom::None);
++  }
++  hidden_wm_states_.clear();
++
++  x11::WmHints hints = {};
++  connection_->GetWmHints(xwindow_, &hints);
++  hints.flags |= x11::WM_HINT_INPUT;
++  hints.input = true;
++  connection_->SetWmHints(xwindow_, hints);
++
++  // UpdateWindowRegion() leaves the bounding shape of a window without a
++  // native frame alone when there is no mask, so unset it first.
++  connection_->shape().Mask(x11::Shape::MaskRequest{
++      .operation = x11::Shape::So::Set,
++      .destination_kind = x11::Shape::Sk::Bounding,
++      .destination_window = xwindow_,
++      .source_bitmap = x11::Pixmap::None,
++  });
++  ResetWindowRegion();
++  SetInputRegion(input_region_px_);
++}
++
++void X11Window::ActivateTransientParent() {
++  uint32_t parent = 0;
++  if (!connection_->GetPropertyAs(xwindow_, x11::Atom::WM_TRANSIENT_FOR,
++                                  &parent) ||
++      !parent) {
++    return;
++  }
++  if (X11Window* window = X11WindowManager::GetInstance()->GetWindow(
++          static_cast<gfx::AcceleratedWidget>(parent))) {
++    window->Activate();
++  }
++}
++
+ void X11Window::Close() {
+   if (is_shutting_down_) {
+     return;
+@@ -1179,6 +1273,11 @@ void X11Window::SetOpaqueRegion(
+ 
+ void X11Window::SetInputRegion(
+     std::optional<std::vector<gfx::Rect>> region_px) {
++  // Magnetite: a window hidden while mapped takes it when shown again.
++  input_region_px_ = region_px;
++  if (hidden_while_mapped_) {
++    return;
++  }
+   if (!region_px.has_value() || region_px->empty()) {
+     // Reset the input region.
+     connection_->shape().Mask({
+@@ -1334,6 +1433,10 @@ bool X11Window::CanResetOverrideRedirect() const {
+   return ui::GuessWindowManager() != ui::WindowManagerName::WM_RATPOISON;
+ }
+ 
++void X11Window::SetKeepMappedWhileHidden(bool keep) {
++  keep_mapped_while_hidden_ = keep;
++}
++
+ void X11Window::SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) {
+   x11_extension_delegate_ = delegate;
+ }
+@@ -2306,7 +2409,12 @@ void X11Window::OnFocusEvent(bool focus_in,
+     }
+   }
+ 
+-  ignore_keyboard_input_ = false;
++  // Magnetite: a window hidden while mapped stays inactive and passes the
++  // keyboard on (before the call below, which may close this window).
++  ignore_keyboard_input_ = hidden_while_mapped_;
++  if (hidden_while_mapped_ && has_window_focus_) {
++    ActivateTransientParent();
++  }
+ 
+   AfterActivationStateChanged();
+ }
+@@ -2590,6 +2698,15 @@ void X11Window::UnconfineCursor() {
+ 
+ void X11Window::UpdateWindowRegion(
+     std::unique_ptr<std::vector<x11::Rectangle>> region) {
++  // Magnetite: a window hidden while mapped keeps its empty shape until it is
++  // shown again (ShowWhileMapped), which sets the region once more.
++  if (hidden_while_mapped_) {
++    if (!custom_window_shape_) {
++      window_shape_ = std::move(region);
++    }
++    return;
++  }
++
+   auto set_shape = [&](const std::vector<x11::Rectangle>& rectangles) {
+     connection_->shape().Rectangles(x11::Shape::RectanglesRequest{
+         .operation = x11::Shape::So::Set,
+diff --git ui/ozone/platform/x11/x11_window.h ui/ozone/platform/x11/x11_window.h
+index 41904ec1f607bc82931eec2e408a5c1304d3d02a..a39077383758cb33aa1701f4d02c6c27055a66b2 100644
+--- ui/ozone/platform/x11/x11_window.h
++++ ui/ozone/platform/x11/x11_window.h
+@@ -153,6 +153,7 @@ class X11Window : public PlatformWindow,
+   void LowerXWindow() override;
+   void SetOverrideRedirect(bool override_redirect) override;
+   bool CanResetOverrideRedirect() const override;
++  void SetKeepMappedWhileHidden(bool keep) override;
+   void SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) override;
+   bool IsWmSyncActiveForTest() override;
+ 
+@@ -253,6 +254,12 @@ class X11Window : public PlatformWindow,
+   void CreateXWindow(const PlatformWindowInitProperties& properties);
+   void CloseXWindow();
+   void Map(bool inactive = false);
++  // Magnetite: Hide() and Show() of a window kept mapped while hidden
++  // (SetKeepMappedWhileHidden).
++  void HideWhileMapped();
++  void ShowWhileMapped(bool inactive);
++  // Activates the window this one is transient for, if it is one of ours.
++  void ActivateTransientParent();
+   void SetWMStateFullscreen(bool fullscreen);
+   void SetWMStateMaximize(bool maximize);
+   bool IsActive() const;
+@@ -424,6 +431,15 @@ class X11Window : public PlatformWindow,
+   // UnmapNotify arrives (or the request is withdrawn).  See IsMapPending().
+   bool map_pending_ = false;
+ 
++  // Magnetite: see SetKeepMappedWhileHidden().
++  bool keep_mapped_while_hidden_ = false;
++  // Hidden with respect to Aura, but mapped and cut to an empty shape.
++  bool hidden_while_mapped_ = false;
++  // The window manager states added on hiding, taken off again on showing.
++  std::vector<x11::Atom> hidden_wm_states_;
++  // The input region last asked for, set again on showing.
++  std::optional<std::vector<gfx::Rect>> input_region_px_;
++
+   // The bounds of `xwindow_`.  If `bounds_wm_sync_` is active, then
+   // `last_set_bounds_px_` should be treated as the current bounds.  Otherwise,
+   // the bounds from `geometry_cache_` should be used.
+diff --git ui/platform_window/extensions/x11_extension.h ui/platform_window/extensions/x11_extension.h
+index d11f20464ed4120f41620f9dfc389178a41abcf0..b6f7dfdbe194c16efc985f0036a6f3e89cc48848 100644
+--- ui/platform_window/extensions/x11_extension.h
++++ ui/platform_window/extensions/x11_extension.h
+@@ -44,6 +44,12 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) X11Extension {
+   // Returns true if SetOverrideRedirect() would be compatible with the WM.
+   virtual bool CanResetOverrideRedirect() const = 0;
+ 
++  // Magnetite: whether hiding the window leaves it mapped, cut to an empty
++  // shape, instead of withdrawing it. Meant for a window that is shown and
++  // hidden again and again inside another one: window managers animate every
++  // map and unmap of a managed window (KWin's open and close effects).
++  virtual void SetKeepMappedWhileHidden(bool keep) {}
++
+   virtual void SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) = 0;
+ 
+   // Indicates whether a WmSync is pending. Should only be used for testing.
