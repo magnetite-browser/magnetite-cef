@@ -33,6 +33,8 @@
 #if BUILDFLAG(IS_LINUX)
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/gfx/x/atom_cache.h"
+#include "ui/platform_window/extensions/x11_extension.h"
+#include "ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h"
 #endif
 #include "ui/linux/linux_ui_delegate.h"
 #endif
@@ -792,6 +794,17 @@ void CefWindowView::CreateWidget(gfx::AcceleratedWidget parent_widget) {
 
     ui::LinuxUiDelegate::GetInstance()->SetTransientWindowForParent(
         parent, static_cast<gfx::AcceleratedWidget>(x11window));
+
+    // Magnetite: a window inside another one is shown and hidden again and
+    // again (a page as tabs change). It stays mapped while hidden: window
+    // managers animate every map and unmap of a managed window.
+    if (auto* host = views::DesktopWindowTreeHostPlatform::GetHostForWidget(
+            static_cast<gfx::AcceleratedWidget>(x11window))) {
+      if (auto* x11_extension =
+              ui::GetX11Extension(*host->platform_window())) {
+        x11_extension->SetKeepMappedWhileHidden(true);
+      }
+    }
   }
   }
 #endif
