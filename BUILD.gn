@@ -1089,6 +1089,9 @@ source_set("libcef_static") {
         "libcef/browser/native/window_x11.cc",
         "libcef/browser/native/window_x11.h",
       ]
+
+      # Magnetite: views/window_view.cc reaches ui::X11Extension.
+      deps += [ "//ui/platform_window" ]
     } else {
       deps += [ "//third_party/angle:libEGL" ]
     }
