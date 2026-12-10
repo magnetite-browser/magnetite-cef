@@ -208,6 +208,9 @@ bool IsBoringSwitch(const std::string& flag) {
       "gpu-preferences",
       "enable-features",
       "disable-features",
+      // Magnetite: the seed of a profile's protection against fingerprinting
+      // is a secret of that profile.
+      "magnetite-fingerprint-seed",
   });
 
   // Just about everything has this, don't bother.

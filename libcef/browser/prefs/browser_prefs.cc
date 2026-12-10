@@ -51,6 +51,9 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(cef::prefs::kEnableStorageNotificationService,
                                 true);
 
+  registry->RegisterBooleanPref(cef::prefs::kMagnetiteFingerprintProtection,
+                                false);
+
   pref_registrar::RegisterCustomPrefs(CEF_PREFERENCES_TYPE_REQUEST_CONTEXT,
                                       registry);
 }

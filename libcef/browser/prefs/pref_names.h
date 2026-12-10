@@ -13,6 +13,13 @@ namespace cef::prefs {
 inline constexpr char kEnableStorageNotificationService[] =
     "cef.storage_notification_service_enabled";
 
+// Magnetite: whether websites in this profile get protection against
+// fingerprinting (third_party/blink/renderer/platform/magnetite). Read when
+// one of the profile's renderer processes starts, so a client sets it before
+// it creates the first browser of a request context. Off unless set.
+inline constexpr char kMagnetiteFingerprintProtection[] =
+    "magnetite.fingerprint_protection";
+
 }  // namespace cef::prefs
 
 #endif  // CEF_LIBCEF_BROWSER_PREFS_PREF_NAMES_H_
