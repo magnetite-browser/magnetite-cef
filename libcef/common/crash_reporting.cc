@@ -147,6 +147,10 @@ bool IsBoringCEFSwitch(const std::string& flag) {
       // CEF internals.
       switches::kLogFile,
 
+      // Magnetite: the seed of a profile's protection against fingerprinting
+      // (chrome_content_browser_client_cef.cc) is a secret of that profile.
+      "magnetite-fingerprint-seed",
+
       // Chromium internals.
       "content-image-texture-target",
       "mojo-platform-channel-handle",
