@@ -1,0 +1,941 @@
+diff --git third_party/blink/renderer/core/execution_context/build.gni third_party/blink/renderer/core/execution_context/build.gni
+index a158629b41b2614669c068d49b263947b54c3ac3..cf75ffb17366922fbee016c0e6c8f97d626fd402 100644
+--- third_party/blink/renderer/core/execution_context/build.gni
++++ third_party/blink/renderer/core/execution_context/build.gni
+@@ -8,6 +8,8 @@ blink_core_sources_execution_context = [
+   "agent_cluster_key.cc",
+   "agent_cluster_key.h",
+   "execution_context.cc",
++  "fingerprint_protection.cc",
++  "fingerprint_protection.h",
+   "execution_context.h",
+   "execution_context_lifecycle_observer.cc",
+   "execution_context_lifecycle_observer.h",
+diff --git third_party/blink/renderer/core/execution_context/fingerprint_protection.cc third_party/blink/renderer/core/execution_context/fingerprint_protection.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..472d0d76c18646a5397f3a1c9d8b5eb14e35c0aa
+--- /dev/null
++++ third_party/blink/renderer/core/execution_context/fingerprint_protection.cc
+@@ -0,0 +1,60 @@
++// Copyright 2026 The Magnetite Authors. Licensed under the EUPL 1.2.
++
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
++
++#include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/execution_context/security_context.h"
++#include "third_party/blink/renderer/core/frame/frame.h"
++#include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/workers/worker_global_scope.h"
++#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
++
++namespace blink {
++
++std::optional<magnetite::FingerprintKey> FingerprintKeyFor(
++    const ExecutionContext* context) {
++  if (!magnetite::FingerprintProtectionEnabled()) {
++    return std::nullopt;
++  }
++  if (!context) {
++    return magnetite::FingerprintKeyWithoutSite();
++  }
++  const SecurityOrigin* top = nullptr;
++  if (const auto* window = DynamicTo<LocalDOMWindow>(context)) {
++    if (const LocalFrame* frame = window->GetFrame()) {
++      top = frame->Tree().Top().GetSecurityContext()->GetSecurityOrigin();
++    }
++  } else if (const auto* worker = DynamicTo<WorkerGlobalScope>(context)) {
++    top = worker->top_level_frame_security_origin();
++  }
++  const SecurityOrigin* own = context->GetSecurityOrigin();
++  for (const SecurityOrigin* origin : {top, own}) {
++    if (!origin) {
++      continue;
++    }
++    // A page without an origin of its own (a sandboxed one, a data: address)
++    // counts as the website it came from.
++    origin = origin->GetOriginOrPrecursorOriginIfOpaque();
++    const String protocol = origin->Protocol();
++    if (origin->IsOpaque() ||
++        (protocol != "http" && protocol != "https" && protocol != "file")) {
++      continue;
++    }
++    String site = origin->RegistrableDomain();
++    if (site.empty()) {
++      site = origin->Host();
++    }
++    return magnetite::FingerprintKeyForSite(site);
++  }
++  // No website above the context, and it is none itself. If its origin came
++  // from no page at all (a data: address opened as a page), it is changed
++  // with the key that belongs to no website; a page that is not a website
++  // (the application's own, an extension's) reads back as it is.
++  if (!own || own->GetOriginOrPrecursorOriginIfOpaque()->IsOpaque()) {
++    return magnetite::FingerprintKeyWithoutSite();
++  }
++  return std::nullopt;
++}
++
++}  // namespace blink
+diff --git third_party/blink/renderer/core/execution_context/fingerprint_protection.h third_party/blink/renderer/core/execution_context/fingerprint_protection.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc386490bd46b390b56b4c7b3d75848581486ceb
+--- /dev/null
++++ third_party/blink/renderer/core/execution_context/fingerprint_protection.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Magnetite Authors. Licensed under the EUPL 1.2.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_EXECUTION_CONTEXT_FINGERPRINT_PROTECTION_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_EXECUTION_CONTEXT_FINGERPRINT_PROTECTION_H_
++
++#include <optional>
++
++#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
++
++namespace blink {
++
++class ExecutionContext;
++
++// Magnetite: the key that what `context` reads back from a canvas or from
++// rendered audio is changed with (platform/magnetite/fingerprint_noise.h), or
++// nothing where it is read back as it is: in a profile that does not ask for
++// the protection, and on pages that are not websites (the application's own
++// pages, extensions, DevTools).
++//
++// The key belongs to the website in the address bar: a frame of another
++// website inside it and a worker one of its frames started get the same one.
++// A website without one above it gets its own: in a frame of a page that is
++// no website, and in a shared or service worker. Without a context (a canvas
++// whose document is gone), and for a context whose origin came from no page
++// and that has no website above it, the key is one that belongs to no
++// website.
++CORE_EXPORT std::optional<magnetite::FingerprintKey> FingerprintKeyFor(
++    const ExecutionContext* context);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_EXECUTION_CONTEXT_FINGERPRINT_PROTECTION_H_
+diff --git third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2d1b58de1fb54aa6545de8ac0fb177319e..531abf6123218a4e31d8d77d3ce1913777091e5a 100644
+--- third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -5,11 +5,19 @@
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
+ #include "base/system/sys_info.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
+-  return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  const unsigned cores =
++      static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
++  // Magnetite: protection against fingerprinting. One of three common
++  // counts, never more than the computer has.
++  if (magnetite::FingerprintProtectionEnabled()) {
++    return cores >= 8 ? 8 : cores >= 4 ? 4 : cores >= 2 ? 2 : cores;
++  }
++  return cores;
+ }
+ 
+ }  // namespace blink
+diff --git third_party/blink/renderer/core/frame/navigator_device_memory.cc third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 05fa33e4568e8eea926a0d97c1d83a4000fa6b3f..69875d688e359da85cdd0825fac6c3247b119bef 100644
+--- third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -8,11 +8,18 @@
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
+ 
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
+-  return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  const float memory = ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  // Magnetite: protection against fingerprinting. Never more than 8 GB,
++  // which most computers have.
++  if (magnetite::FingerprintProtectionEnabled() && memory > 8) {
++    return 8;
++  }
++  return memory;
+ }
+ 
+ }  // namespace blink
+diff --git third_party/blink/renderer/core/html/canvas/html_canvas_element.cc third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index 2a5404e4cf7c111f20515886466bc45610d6a5b6..68c223ab31e60a5c35402c6319825c36945f488d 100644
+--- third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -68,6 +68,7 @@
+ #include "third_party/blink/renderer/core/dom/element.h"
+ #include "third_party/blink/renderer/core/dom/element_traversal.h"
+ #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/fileapi/file.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -1458,6 +1459,14 @@ String HTMLCanvasElement::ToDataURLInternal(
+       ImageEncoderUtils::ToEncodingMimeType(mime_type);
+ 
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
++  // Magnetite: protection against fingerprinting, for what a script asks for
++  // (toDataURL, the back buffer). The picture the user saves or copies from
++  // the page's menu (ImageSourceURL, the front buffer) stays as it is.
++  if (source_buffer == kBackBuffer) {
++    if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++      image_bitmap = magnetite::NoiseImage(*key, std::move(image_bitmap));
++    }
++  }
+   if (image_bitmap) {
+     std::unique_ptr<ImageDataBuffer> data_buffer =
+         ImageDataBuffer::Create(image_bitmap);
+@@ -1562,6 +1571,10 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
+ 
+   CanvasAsyncBlobCreator* async_creator = nullptr;
+   scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
++  // Magnetite: protection against fingerprinting.
++  if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++    image_bitmap = magnetite::NoiseImage(*key, std::move(image_bitmap));
++  }
+   if (image_bitmap) {
+     auto* options = ImageEncodeOptions::Create();
+     options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
+diff --git third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index 2a4949728745ed2e5e926676097d3c41f0c49ef3..e305819ca5dd1331e694be6e8b486f0696e8a1f3 100644
+--- third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -28,6 +28,7 @@
+ #include "third_party/blink/renderer/core/event_type_names.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+@@ -585,6 +586,11 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+ 
+   base::TimeTicks start_time = base::TimeTicks::Now();
+   scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
++  // Magnetite: protection against fingerprinting.
++  if (const auto key =
++          FingerprintKeyFor(ExecutionContext::From(script_state))) {
++    image_bitmap = magnetite::NoiseImage(*key, std::move(image_bitmap));
++  }
+   if (image_bitmap) {
+     auto* resolver = MakeGarbageCollected<ScriptPromiseResolver<Blob>>(
+         script_state, exception_state.GetContext());
+diff --git third_party/blink/renderer/modules/battery/battery_manager.cc third_party/blink/renderer/modules/battery/battery_manager.cc
+index 51cdc75ceee61457adf719c20188838d51bb4da5..0691988922b93a015e11049370dbe34a83f6ecd1 100644
+--- third_party/blink/renderer/modules/battery/battery_manager.cc
++++ third_party/blink/renderer/modules/battery/battery_manager.cc
+@@ -8,6 +8,7 @@
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+@@ -68,7 +69,10 @@ ScriptPromise<BatteryManager> BatteryManager::StartRequest(
+         ExecutionContext::From(script_state));
+ 
+     // If the context is in a stopped state already, do not start updating.
+-    if (!GetExecutionContext() || GetExecutionContext()->IsContextDestroyed()) {
++    // Magnetite: protection against fingerprinting. The page is told what a
++    // computer without a battery says (charging, full), and never more.
++    if (!GetExecutionContext() || GetExecutionContext()->IsContextDestroyed() ||
++        magnetite::FingerprintProtectionEnabled()) {
+       battery_property_->Resolve(this);
+     } else {
+       has_event_listener_ = true;
+@@ -136,6 +140,11 @@ bool BatteryManager::HasLastData() {
+ 
+ void BatteryManager::ContextLifecycleStateChanged(
+     mojom::FrameLifecycleState state) {
++  // Magnetite: protection against fingerprinting. Updates were never started
++  // (StartRequest), and are not once a page that was paused runs again.
++  if (magnetite::FingerprintProtectionEnabled()) {
++    return;
++  }
+   if (state == mojom::FrameLifecycleState::kRunning) {
+     has_event_listener_ = true;
+     StartUpdating();
+diff --git third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index ac508fe5b9570cb2a028cc1e33ae35f0d4efa030..af0b343c8036283b6dfb02faf054db549a21b3db 100644
+--- third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -43,6 +43,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_text_rendering.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_draw_element_image_options.h"
+ #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/core/css/style_change_reason.h"
+ #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -516,6 +517,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+ 
+   scoped_refptr<StaticBitmapImage> snapshot = GetImage();
+ 
++  // Magnetite: protection against fingerprinting, see below.
++  const auto fingerprint_key = FingerprintKeyFor(GetTopExecutionContext());
++
+   // Determine if the array should be zero initialized, or if it will be
+   // completely overwritten.
+   validate_and_create_params.zero_initialize = false;
+@@ -552,6 +556,15 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+     }
+ 
+     SkPixmap image_data_pixmap = image_data->GetSkPixmap();
++    // Magnetite: protection against fingerprinting. The pixels are read
++    // with their changes (made in 8 bits per channel, whatever the format
++    // asked for).
++    if (fingerprint_key) {
++      magnetite::ReadNoisedPixels(*fingerprint_key,
++                                  snapshot->PaintImageForCurrentFrame(),
++                                  image_data_pixmap, sx, sy);
++      return image_data;
++    }
+     const bool read_pixels_successful =
+         snapshot->PaintImageForCurrentFrame().readPixels(
+             image_data_pixmap.info(), image_data_pixmap.writable_addr(),
+diff --git third_party/blink/renderer/modules/keyboard/keyboard_layout.cc third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+index e2b697b76831d33dd0f9ec382a4af6006e7dc1f0..4c71ab85dd33dffa0c1ede2bccc8b01bba3905e1 100644
+--- third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
++++ third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
+@@ -9,6 +9,7 @@
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/modules/keyboard/keyboard_layout_map.h"
+@@ -47,6 +48,14 @@ ScriptPromise<KeyboardLayoutMap> KeyboardLayout::GetKeyboardLayoutMap(
+     return EmptyPromise();
+   }
+ 
++  // Magnetite: protection against fingerprinting. The keyboard layout is not
++  // told; the page gets the answer it gets where the layout cannot be read.
++  if (magnetite::FingerprintProtectionEnabled()) {
++    exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
++                                      kKeyboardMapRequestFailedErrorMsg);
++    return EmptyPromise();
++  }
++
+   if (!EnsureServiceConnected()) {
+     exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                       kKeyboardMapRequestFailedErrorMsg);
+diff --git third_party/blink/renderer/modules/speech/speech_synthesis.cc third_party/blink/renderer/modules/speech/speech_synthesis.cc
+index 891a81543becddf37803a657860a8480fa20b894..bda7bff581fcf7877af9d3f4c81e4694a4afc72b 100644
+--- third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -43,6 +43,7 @@
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_error_event.h"
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_event.h"
+ #include "third_party/blink/renderer/modules/speech/speech_synthesis_voice.h"
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ 
+ namespace blink {
+@@ -86,6 +87,14 @@ void SpeechSynthesis::OnSetVoiceList(
+     Vector<mojom::blink::SpeechSynthesisVoicePtr> mojom_voices) {
+   voice_list_.clear();
+   for (auto& mojom_voice : mojom_voices) {
++    // Magnetite: protection against fingerprinting. Which voices are
++    // installed differs from computer to computer: a page is told the
++    // system's default voices only, which is what it speaks with unless it
++    // asks for another.
++    if (magnetite::FingerprintProtectionEnabled() &&
++        !mojom_voice->is_default) {
++      continue;
++    }
+     voice_list_.push_back(
+         MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
+   }
+diff --git third_party/blink/renderer/modules/webaudio/analyser_node.cc third_party/blink/renderer/modules/webaudio/analyser_node.cc
+index 4bc4b15f4b7ed282c9a42b312d26cda59c886360..ff2e896662be3b2a13e28da3616c2d7ed3940541 100644
+--- third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ third_party/blink/renderer/modules/webaudio/analyser_node.cc
+@@ -25,7 +25,10 @@
+ 
+ #include "third_party/blink/renderer/modules/webaudio/analyser_node.h"
+ 
++#include <algorithm>
++
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_analyser_options.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_graph_tracer.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+@@ -126,6 +129,12 @@ double AnalyserNode::smoothingTimeConstant() const {
+ void AnalyserNode::getFloatFrequencyData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatFrequencyData(array.Get(),
+                                              context()->currentTime());
++  // Magnetite: protection against fingerprinting, for what was just written.
++  if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++    magnetite::NoiseSamples(
++        *key, array->AsSpan().first(std::min<size_t>(
++                  array->length(), GetAnalyserHandler().FrequencyBinCount())));
++  }
+ }
+ 
+ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+@@ -135,6 +144,12 @@ void AnalyserNode::getByteFrequencyData(NotShared<DOMUint8Array> array) {
+ 
+ void AnalyserNode::getFloatTimeDomainData(NotShared<DOMFloat32Array> array) {
+   GetAnalyserHandler().GetFloatTimeDomainData(array.Get());
++  // Magnetite: protection against fingerprinting, for what was just written.
++  if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++    magnetite::NoiseSamples(
++        *key, array->AsSpan().first(std::min<size_t>(
++                  array->length(), GetAnalyserHandler().FftSize())));
++  }
+ }
+ 
+ void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {
+diff --git third_party/blink/renderer/modules/webaudio/offline_audio_context.cc third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 0ff28ef1b7403bd14e166868ab084ac637171827..50d25c2f65f9687666c07266c4f26c32b60d0e05 100644
+--- third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -34,6 +34,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_union_audiocontextrendersizecategory_unsignedlong.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
+ #include "third_party/blink/renderer/modules/webaudio/deferred_task_handler.h"
+@@ -442,6 +443,15 @@ void OfflineAudioContext::FireCompletionEvent() {
+       return;
+     }
+ 
++    // Magnetite: protection against fingerprinting. What was rendered is
++    // changed once, before the page gets to it.
++    if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++      for (unsigned i = 0; i < rendered_buffer->numberOfChannels(); ++i) {
++        magnetite::NoiseSamples(*key,
++                                rendered_buffer->getChannelData(i)->AsSpan());
++      }
++    }
++
+     // Call the offline rendering completion event listener and resolve the
+     // promise too.
+     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
+diff --git third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955fccd39c2c 100644
+--- third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -75,6 +75,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_webgl_copy_element_image_config.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/webgl_any.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
++#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+@@ -4216,6 +4217,12 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        // Magnetite: protection against fingerprinting. The name of the
++        // graphics chip is the one every browser gives without the
++        // extension.
++        if (magnetite::FingerprintProtectionEnabled()) {
++          return WebGLAny(script_state, String("WebKit WebGL"));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_RENDERER)));
+       }
+@@ -4225,6 +4232,9 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
+       if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
++        if (magnetite::FingerprintProtectionEnabled()) {
++          return WebGLAny(script_state, String("WebKit"));
++        }
+         return WebGLAny(script_state,
+                         String(ContextGL()->GetString(GL_VENDOR)));
+       }
+@@ -5365,6 +5375,62 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+   if (isContextLost() || !GetDrawingBuffer())
+     return;
+ 
++  // Magnetite: protection against fingerprinting, for the usual way to read
++  // a drawing back (four bytes a pixel into an array). `read_area` is what
++  // the read may write, empty where nothing is changed; where its rows lie
++  // in the array follows from the pack parameters.
++  std::optional<magnetite::FingerprintKey> fingerprint_key;
++  base::span<uint8_t> read_area;
++  size_t row_bytes = 0;
++  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE && width > 0 &&
++      height > 0 && !buffer) {
++    fingerprint_key =
++        FingerprintKeyFor(Host() ? Host()->GetTopExecutionContext() : nullptr);
++    if (fingerprint_key) {
++      const WebGLImageConversion::PixelStoreParams params =
++          GetPackPixelStoreParams();
++      const size_t alignment = params.alignment > 0 ? params.alignment : 1;
++      const size_t row_pixels =
++          params.row_length > 0 ? params.row_length : width;
++      row_bytes = (row_pixels * 4 + alignment - 1) / alignment * alignment;
++      const size_t start = static_cast<size_t>(params.skip_rows) * row_bytes +
++                           static_cast<size_t>(params.skip_pixels) * 4;
++      const size_t needed = (static_cast<size_t>(height) - 1) * row_bytes +
++                            static_cast<size_t>(width) * 4;
++      const size_t size = buffer_size.ValueOrDie();
++      if (start < size && size - start >= needed) {
++        // SAFETY: the view holds `size` bytes from `data` on.
++        read_area = UNSAFE_BUFFERS(base::span<uint8_t>(data + start, needed));
++      }
++    }
++  }
++  // A read that WebGL refuses (a format the framebuffer cannot be read in)
++  // says so by an error only and leaves the array as it was: what was not
++  // read must not be changed either. Errors from before the read are kept
++  // for the page, as before a resize (Reshape), so that an error found after
++  // it is the read's own.
++  const auto keep_errors = [this] {
++    bool any = false;
++    GLenum error;
++    while ((error = ContextGL()->GetError()) != GL_NO_ERROR) {
++      any = true;
++      if (!synthetic_errors_.Contains(error)) {
++        synthetic_errors_.push_back(error);
++      }
++    }
++    return any;
++  };
++  if (!read_area.empty()) {
++    keep_errors();
++    // A context that is lost answers neither a read nor the question for an
++    // error, so the array stays as it was here too. One that gets lost while
++    // it reads may have written the first rows already: that read is changed
++    // like any other, so that they do not reach the page as they are.
++    if (ContextGL()->GetGraphicsResetStatusKHR() != GL_NO_ERROR) {
++      read_area = {};
++    }
++  }
++
+   {
+     ScopedDrawingBufferBinder binder(GetDrawingBuffer(), framebuffer);
+     if (!binder.Succeeded()) {
+@@ -5372,6 +5438,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
+   }
++
++  // The first row and column of what is read count as the picture's edge, so
++  // that a read of one pixel (picking an object by its color) gets that
++  // pixel as it is.
++  if (!read_area.empty() && !keep_errors()) {
++    magnetite::NoisePixels(*fingerprint_key, read_area, width, height,
++                           row_bytes);
++  }
+ }
+ 
+ void WebGLRenderingContextBase::RenderbufferStorageImpl(
+diff --git third_party/blink/renderer/platform/BUILD.gn third_party/blink/renderer/platform/BUILD.gn
+index 6101076273a181fea07fe49ade81946eca6a9b69..f6d5f9d468a03a12294d8f95788e74d9cd909275 100644
+--- third_party/blink/renderer/platform/BUILD.gn
++++ third_party/blink/renderer/platform/BUILD.gn
+@@ -1304,6 +1304,8 @@ component("platform") {
+     "language_detection/language_detection_model.cc",
+     "language_detection/language_detection_model.h",
+     "link_hash.cc",
++    "magnetite/fingerprint_noise.cc",
++    "magnetite/fingerprint_noise.h",
+     "link_hash.h",
+     "media/media_player_client.h",
+     "media/media_player_util.cc",
+diff --git third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3bec9ec6f2
+--- /dev/null
++++ third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc
+@@ -0,0 +1,268 @@
++// Copyright 2026 The Magnetite Authors. Licensed under the EUPL 1.2.
++
++#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
++
++#include <string.h>
++
++#include <algorithm>
++#include <string>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/containers/span.h"
++#include "base/strings/string_number_conversions.h"
++#include "crypto/hmac.h"
++#include "crypto/random.h"
++#include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
++#include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkImageInfo.h"
++#include "third_party/skia/include/core/SkPixmap.h"
++
++namespace blink::magnetite {
++
++namespace {
++
++// Set by the browser process (CEF's AppendExtraCommandLineSwitches) for the
++// renderers of a profile with the preference magnetite.fingerprint_protection.
++const char kFingerprintSeedSwitch[] = "magnetite-fingerprint-seed";
++
++const std::string& SessionSeed() {
++  DEFINE_THREAD_SAFE_STATIC_LOCAL(
++      const std::string, seed,
++      (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kFingerprintSeedSwitch)));
++  return seed;
++}
++
++// The eight bytes of `key` from `offset` on, as a number.
++uint64_t KeyPart(const FingerprintKey& key, size_t offset) {
++  uint64_t part;
++  memcpy(&part, base::span(key).subspan(offset, sizeof(part)).data(),
++         sizeof(part));
++  return part;
++}
++
++// SplitMix64's last step: every bit of `x` reaches every bit of the result.
++uint64_t Mix(uint64_t x) {
++  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
++  x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
++  return x ^ (x >> 31);
++}
++
++uint32_t PixelAt(const uint8_t* at) {
++  uint32_t pixel;
++  memcpy(&pixel, at, sizeof(pixel));
++  return pixel;
++}
++
++}  // namespace
++
++bool FingerprintProtectionEnabled() {
++  return !SessionSeed().empty();
++}
++
++std::optional<FingerprintKey> FingerprintKeyForSite(const String& site) {
++  const std::string& seed = SessionSeed();
++  if (seed.empty()) {
++    return std::nullopt;
++  }
++  StringUtf8Adaptor utf8(site);
++  return crypto::hmac::SignSha256(base::as_byte_span(seed),
++                                  base::as_byte_span(utf8));
++}
++
++std::optional<FingerprintKey> FingerprintKeyWithoutSite() {
++  const std::string& seed = SessionSeed();
++  if (seed.empty()) {
++    return std::nullopt;
++  }
++  // No website's name starts with a space.
++  DEFINE_THREAD_SAFE_STATIC_LOCAL(
++      const std::string, name,
++      (" " + base::HexEncode(crypto::RandBytesAsVector(16))));
++  return crypto::hmac::SignSha256(base::as_byte_span(seed),
++                                  base::as_byte_span(name));
++}
++
++void NoisePixels(const FingerprintKey& key,
++                 base::span<uint8_t> pixels,
++                 int width,
++                 int height,
++                 size_t row_bytes,
++                 bool first_column_is_context,
++                 bool first_row_is_context) {
++  if (width <= 0 || height <= 0) {
++    return;
++  }
++  const size_t row_width = static_cast<size_t>(width) * 4;
++  const size_t needed =
++      (static_cast<size_t>(height) - 1) * row_bytes + row_width;
++  if (row_bytes < row_width || pixels.size() < needed) {
++    return;
++  }
++  const uint64_t key_a = KeyPart(key, 0);
++  const uint64_t key_b = KeyPart(key, 8);
++
++  // The row above as it was read: a changed pixel must not make the one
++  // after or below it count as different, or a change would run through an
++  // area of one color.
++  std::vector<uint32_t> above(static_cast<size_t>(width));
++  for (int y = 0; y < height; ++y) {
++    // SAFETY: `needed` bytes are there, checked above.
++    uint8_t* row =
++        UNSAFE_BUFFERS(pixels.data() + static_cast<size_t>(y) * row_bytes);
++    uint32_t before = 0;
++    for (int x = 0; x < width; ++x) {
++      uint8_t* at = UNSAFE_BUFFERS(row + static_cast<size_t>(x) * 4);
++      const uint32_t pixel = PixelAt(at);
++      // At the picture's edge there is no neighbour to differ from.
++      const uint32_t left = x > 0 ? before : pixel;
++      const uint32_t up = y > 0 ? UNSAFE_BUFFERS(above[x]) : pixel;
++      before = pixel;
++      UNSAFE_BUFFERS(above[x]) = pixel;
++      if ((x == 0 && first_column_is_context) ||
++          (y == 0 && first_row_is_context) || pixel == 0 ||
++          (pixel == left && pixel == up)) {
++        continue;
++      }
++      const uint64_t random =
++          Mix(Mix(key_a ^ (uint64_t{pixel} << 32 | left)) ^ key_b ^ up);
++      uint8_t* channel = UNSAFE_BUFFERS(at + random % 3);
++      const int step = (random & 0x100) ? 1 : -1;
++      const int value = *channel;
++      *channel = static_cast<uint8_t>(
++          value + step >= 0 && value + step <= 255 ? value + step
++                                                   : value - step);
++    }
++  }
++}
++
++bool ReadNoisedPixels(const FingerprintKey& key,
++                      const cc::PaintImage& image,
++                      const SkPixmap& destination,
++                      int x,
++                      int y) {
++  const SkImageInfo& info = destination.info();
++  const auto fail = [&destination] {
++    destination.erase(SK_ColorTRANSPARENT);
++    return false;
++  };
++  SkIRect part = SkIRect::MakeXYWH(x, y, info.width(), info.height());
++  if (!image || !part.intersect(image.GetSkImageInfo().bounds())) {
++    return fail();
++  }
++  // The column before the part and the row above it tell how the part's
++  // first pixels differ from their neighbours in the picture.
++  const bool column = part.left() > 0;
++  const bool row = part.top() > 0;
++  if (info.colorType() == kRGBA_8888_SkColorType && !column && !row &&
++      part.size() == info.dimensions()) {
++    // From the picture's first pixel on and nothing outside it, as a read of
++    // the whole picture is: without a copy.
++    if (!image.readPixels(info, destination.writable_addr(),
++                          destination.rowBytes(), x, y)) {
++      return fail();
++    }
++    // SAFETY: the pixmap describes computeByteSize() bytes at its address.
++    NoisePixels(key,
++                UNSAFE_BUFFERS(base::span<uint8_t>(
++                    static_cast<uint8_t*>(destination.writable_addr()),
++                    destination.computeByteSize())),
++                info.width(), info.height(), destination.rowBytes());
++    return true;
++  }
++  // The part and those neighbours, in the format the changes are made in.
++  SkBitmap wider;
++  if (!wider.tryAllocPixels(
++          info.makeColorType(kRGBA_8888_SkColorType)
++              .makeWH(part.width() + column, part.height() + row))) {
++    return fail();
++  }
++  // A read from the graphics process can fail without saying so.
++  wider.eraseColor(SK_ColorTRANSPARENT);
++  if (!image.readPixels(wider.info(), wider.getPixels(), wider.rowBytes(),
++                        part.left() - column, part.top() - row)) {
++    return fail();
++  }
++  // SAFETY: the bitmap owns computeByteSize() bytes at getPixels().
++  NoisePixels(key,
++              UNSAFE_BUFFERS(base::span<uint8_t>(
++                  static_cast<uint8_t*>(wider.getPixels()),
++                  wider.computeByteSize())),
++              wider.width(), wider.height(), wider.rowBytes(), column, row);
++  SkPixmap changed;
++  SkPixmap target;
++  if (!wider.peekPixels(&changed) ||
++      !changed.extractSubset(
++          &changed,
++          SkIRect::MakeXYWH(column, row, part.width(), part.height())) ||
++      !destination.extractSubset(
++          &target, SkIRect::MakeXYWH(part.left() - x, part.top() - y,
++                                     part.width(), part.height())) ||
++      !changed.readPixels(target)) {
++    return fail();
++  }
++  return true;
++}
++
++scoped_refptr<StaticBitmapImage> NoiseImage(
++    const FingerprintKey& key,
++    scoped_refptr<StaticBitmapImage> image) {
++  if (!image) {
++    return nullptr;
++  }
++  PaintImage paint_image = image->PaintImageForCurrentFrame();
++  if (!paint_image) {
++    return nullptr;
++  }
++  // As getImageData reads: the same picture then gets the same changes
++  // either way, and a step stays a step where a pixel is see-through.
++  SkImageInfo info = paint_image.GetSkImageInfo().makeColorType(
++      kRGBA_8888_SkColorType);
++  if (!info.isOpaque()) {
++    info = info.makeAlphaType(kUnpremul_SkAlphaType);
++  }
++  SkBitmap bitmap;
++  if (info.isEmpty() || !bitmap.tryAllocPixels(info)) {
++    return nullptr;
++  }
++  // A read from the graphics process can fail without saying so.
++  bitmap.eraseColor(SK_ColorTRANSPARENT);
++  if (!paint_image.readPixels(info, bitmap.getPixels(), bitmap.rowBytes(), 0,
++                              0)) {
++    return nullptr;
++  }
++  // SAFETY: the bitmap owns computeByteSize() bytes at getPixels().
++  NoisePixels(key,
++              UNSAFE_BUFFERS(base::span<uint8_t>(
++                  static_cast<uint8_t*>(bitmap.getPixels()),
++                  bitmap.computeByteSize())),
++              info.width(), info.height(), bitmap.rowBytes());
++  bitmap.setImmutable();
++  return UnacceleratedStaticBitmapImage::Create(bitmap.asImage(),
++                                                image->Orientation());
++}
++
++void NoiseSamples(const FingerprintKey& key, base::span<float> samples) {
++  // 24 bits of `random` as a number from 0 up to, not including, 1.
++  const auto unit = [](uint64_t random) {
++    return static_cast<float>(random >> 40) * (1.0f / (1 << 24));
++  };
++  // Up to a thousandth quieter as a whole, each sample up to a ten
++  // thousandth louder or quieter than that: far below what can be heard,
++  // far above what differs between two computers.
++  const float scale = 1.0f - 0.001f * unit(Mix(KeyPart(key, 16)));
++  const uint64_t key_c = KeyPart(key, 24);
++  for (float& sample : samples) {
++    uint32_t bits;
++    memcpy(&bits, &sample, sizeof(bits));
++    sample *= scale * (1.0f + 0.0002f * (unit(Mix(key_c ^ bits)) - 0.5f));
++  }
++}
++
++}  // namespace blink::magnetite
+diff --git third_party/blink/renderer/platform/magnetite/fingerprint_noise.h third_party/blink/renderer/platform/magnetite/fingerprint_noise.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d906aabdfea3201c3686dba21ad75419af1a7e1
+--- /dev/null
++++ third_party/blink/renderer/platform/magnetite/fingerprint_noise.h
+@@ -0,0 +1,109 @@
++// Copyright 2026 The Magnetite Authors. Licensed under the EUPL 1.2.
++//
++// Magnetite: protection against fingerprinting. What a page reads back from a
++// canvas or from rendered audio differs between computers in ways a website
++// can use to recognize one. For a profile that asks for it, the browser
++// process starts this profile's renderers with a seed
++// (--magnetite-fingerprint-seed), and what a page reads back is changed a
++// little, in a way that is fixed for one website (the top-level site) in one
++// profile and different for every other. A script that takes what it reads
++// as it is so cannot tell two profiles or two websites apart as the same
++// browser by these values.
++//
++// A change follows from the key and from the value it is made to (a pixel
++// with its two neighbours, a sample), not from where or how much is read: the
++// same content reads back the same in every read. A script written against
++// this protection can still get around it, for one by enlarging a picture
++// before it reads it. magnetite/patches/fingerprint-protection.md
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_MAGNETITE_FINGERPRINT_NOISE_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_MAGNETITE_FINGERPRINT_NOISE_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <array>
++#include <optional>
++
++#include "base/containers/span.h"
++#include "base/memory/scoped_refptr.h"
++#include "third_party/blink/renderer/platform/platform_export.h"
++#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++
++class SkPixmap;
++
++namespace cc {
++class PaintImage;
++}
++
++namespace blink {
++
++class StaticBitmapImage;
++
++namespace magnetite {
++
++// What the changes for one website are derived from.
++using FingerprintKey = std::array<uint8_t, 32>;
++
++// Whether this renderer's profile asks for the protection. The same answer
++// for the whole life of the process, on every thread.
++PLATFORM_EXPORT bool FingerprintProtectionEnabled();
++
++// The key for `site` (a registrable domain or a host), or nothing where the
++// profile does not ask for the protection.
++PLATFORM_EXPORT std::optional<FingerprintKey> FingerprintKeyForSite(
++    const String& site);
++
++// The key for a read whose website cannot be told (a canvas in a document
++// that is gone): one of this process's own, so that such a read is changed
++// too. Nothing where the profile does not ask for the protection.
++PLATFORM_EXPORT std::optional<FingerprintKey> FingerprintKeyWithoutSite();
++
++// Changes unpremultiplied pixels of four bytes each (three colors, then
++// alpha; rows `row_bytes` apart): a pixel that differs from the one before
++// or the one above it moves one step in one color channel. Areas of one
++// color stay as they are, and so do pixels of four zero bytes and every
++// alpha value. How a pixel moves follows from the key, the pixel and those
++// two neighbours.
++//
++// With `first_column_is_context` or `first_row_is_context` the first column
++// or row is not changed and only tells what lies before the second: for a
++// part of a picture. Without, the first column and row count as the
++// picture's edge.
++PLATFORM_EXPORT void NoisePixels(const FingerprintKey& key,
++                                 base::span<uint8_t> pixels,
++                                 int width,
++                                 int height,
++                                 size_t row_bytes,
++                                 bool first_column_is_context = false,
++                                 bool first_row_is_context = false);
++
++// Reads the part of `image` at (`x`, `y`) that `destination`
++// (unpremultiplied) has room for, as PaintImage::readPixels does, with its
++// pixels changed as above: as in a read of the whole picture, also along the
++// part's edges. The changes are made in 8 bits per channel; a destination
++// with more gets the part converted from that. Pixels outside the picture
++// are left alone. False, with `destination` cleared, if that could not be
++// done or nothing of the picture lies in the part.
++PLATFORM_EXPORT bool ReadNoisedPixels(const FingerprintKey& key,
++                                      const cc::PaintImage& image,
++                                      const SkPixmap& destination,
++                                      int x,
++                                      int y);
++
++// A copy of `image` with its pixels changed as above, unpremultiplied and in
++// 8 bits per channel. Nothing if the copy cannot be made.
++PLATFORM_EXPORT scoped_refptr<StaticBitmapImage> NoiseImage(
++    const FingerprintKey& key,
++    scoped_refptr<StaticBitmapImage> image);
++
++// Scales the samples by a factor just below one that follows from the key,
++// and each of them by a little more or less, which follows from the key and
++// the sample.
++PLATFORM_EXPORT void NoiseSamples(const FingerprintKey& key,
++                                  base::span<float> samples);
++
++}  // namespace magnetite
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_MAGNETITE_FINGERPRINT_NOISE_H_

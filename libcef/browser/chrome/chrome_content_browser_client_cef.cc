@@ -9,6 +9,8 @@
 
 #include "base/command_line.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/supports_user_data.h"
 #include "cef/include/wrapper/cef_library_loader.h"
 #include "cef/libcef/browser/browser_frame.h"
 #include "cef/libcef/browser/browser_host_base.h"
@@ -23,6 +25,7 @@
 #include "cef/libcef/browser/net_service/proxy_url_loader_factory.h"
 #include "cef/libcef/browser/net_service/resource_request_handler_wrapper.h"
 #include "cef/libcef/browser/prefs/browser_prefs.h"
+#include "cef/libcef/browser/prefs/pref_names.h"
 #include "cef/libcef/browser/prefs/renderer_prefs.h"
 #include "cef/libcef/browser/x509_certificate_impl.h"
 #include "cef/libcef/common/app_manager.h"
@@ -35,6 +38,7 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/performance_manager/embedder/performance_manager_registry.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/client_certificate_delegate.h"
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/render_process_host.h"
@@ -43,6 +47,7 @@
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/content_switches.h"
+#include "crypto/random.h"
 #include "net/ssl/ssl_cert_request_info.h"
 #include "net/ssl/ssl_private_key.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
@@ -185,6 +190,28 @@ HINSTANCE GetCodeModuleHandle() {
 }
 #endif
 
+// Magnetite: the switch that carries a profile's seed to its renderers
+// (third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc).
+const char kMagnetiteFingerprintSeedSwitch[] = "magnetite-fingerprint-seed";
+const char kMagnetiteFingerprintSeedKey[] = "magnetite.fingerprint_seed";
+
+// 32 random bytes, new with every profile and every run of the program.
+struct MagnetiteFingerprintSeedData : public base::SupportsUserData::Data {
+  std::string value;
+};
+
+std::string MagnetiteFingerprintSeed(content::BrowserContext* context) {
+  auto* data = static_cast<MagnetiteFingerprintSeedData*>(
+      context->GetUserData(kMagnetiteFingerprintSeedKey));
+  if (!data) {
+    auto owned = std::make_unique<MagnetiteFingerprintSeedData>();
+    owned->value = base::HexEncode(crypto::RandBytesAsVector(32));
+    data = owned.get();
+    context->SetUserData(kMagnetiteFingerprintSeedKey, std::move(owned));
+  }
+  return data->value;
+}
+
 }  // namespace
 
 ChromeContentBrowserClientCef::ChromeContentBrowserClientCef() = default;
@@ -293,6 +320,17 @@ void ChromeContentBrowserClientCef::AppendExtraCommandLineSwitches(
         switches::kUncaughtExceptionStackSize,
     };
     command_line->CopySwitchesFrom(*browser_cmd, kSwitchNames);
+
+    // Magnetite: the renderers of a profile that asks for protection against
+    // fingerprinting get the profile's seed for this run.
+    if (auto* host = content::RenderProcessHost::FromID(child_process_id)) {
+      content::BrowserContext* context = host->GetBrowserContext();
+      if (Profile::FromBrowserContext(context)->GetPrefs()->GetBoolean(
+              cef::prefs::kMagnetiteFingerprintProtection)) {
+        command_line->AppendSwitchASCII(kMagnetiteFingerprintSeedSwitch,
+                                        MagnetiteFingerprintSeed(context));
+      }
+    }
   }
 
   CefRefPtr<CefApp> app = CefAppManager::Get()->GetApplication();
