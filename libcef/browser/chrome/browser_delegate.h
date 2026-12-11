@@ -9,10 +9,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "chrome/browser/ui/page_action/page_action_icon_type.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom-forward.h"
 #include "third_party/skia/include/core/SkRegion.h"
@@ -141,7 +144,7 @@ class BrowserDelegate {
       content::WebContents* contents);
 
   // The browsers of that window with the profile of |browser|, in the order
-  // they were made.
+  // of their tabs (see ExtensionTabIndex).
   static std::vector<BrowserWindowInterface*> ExtensionWindowBrowsers(
       BrowserWindowInterface* browser);
 
@@ -190,6 +193,101 @@ class BrowserDelegate {
   // (ExtensionRemovesTab), and the parent window stays. Returns false for a
   // window of its own, which Chromium closes.
   static bool ExtensionClosesWindow(BrowserWindowInterface* browser);
+
+  // Magnetite: the tabs of such a window are in the order the client gives
+  // them, as the application lists its pages. Each browser has a place, and
+  // a lower one comes first: what the client said last with
+  // "magnetite.set-tab-order" (ExtensionSetsTabOrder), else the one
+  // |kTabOrderKey| in the extra info it was made with names. A browser
+  // without a place comes after those with one; browsers with the same
+  // place are in the order they were made. A client gives each tab a place
+  // of its own: a tab an extension makes at an index gets a place between
+  // two others (ExtensionPlaceBeside). These are also defined in
+  // extension_window.cc.
+
+  // The key of the extra info a browser may be made with: its place among
+  // the tabs of its window, an int or a double.
+  static constexpr char kTabOrderKey[] = "magnetite_tab_order";
+
+  // Extensions are told of the tab of |contents|, at its index now, as a
+  // new tab (chrome.tabs.onCreated). Changes of its index are told from
+  // there.
+  static void ExtensionTabCreated(content::WebContents* contents);
+
+  // The index of the tab of |browser| in its window to extensions: its
+  // place among the tabs of the window. std::nullopt for a window of its
+  // own, where the tab's index is its index in Chromium's tab strip.
+  static std::optional<int> ExtensionTabIndex(BrowserWindowInterface* browser);
+
+  // |browsers| with those that are the tabs of one window together, in the
+  // order of their tabs, where the first of them was (chrome.tabs.query).
+  static std::vector<BrowserWindowInterface*> ExtensionTabOrder(
+      std::vector<BrowserWindowInterface*> browsers);
+
+  // A new tab is to go to index |*index| of the window of |browser|
+  // (chrome.tabs.create): returns the browser of the tab now there, which
+  // the new tab goes before, and sets |*index| to 0; past the last tab,
+  // the browser of the last one, which it goes after, and sets |*index| to
+  // 1. Returns |browser| and leaves |*index| for a window of its own and
+  // for no index (-1). OpenExtensionTab takes the two as they come back.
+  static BrowserWindowInterface* ExtensionTabBeside(
+      BrowserWindowInterface* browser,
+      int* index);
+
+  // The place for a new tab right before the tab of |browser| (right after
+  // it for |after|), between that tab and the one next to it there.
+  static double ExtensionPlaceBeside(BrowserWindowInterface* browser,
+                                     bool after);
+
+  // The client gives each browser named in |places| by its id
+  // (CefBrowser::GetIdentifier) the place beside it: what it says with the
+  // process message "magnetite.set-tab-order" to the browser process on a
+  // frame of any of its browsers. Its arguments are the id of the last move
+  // it has made (ExtensionMovesTabs; 0 for none), then a browser id and a
+  // place for each of its tabs, in all of its windows: each message is the
+  // whole order. Ids are ints, places ints or doubles. A browser of such a
+  // window that the client named before and this message does not name has
+  // no place from then on; one it has never named keeps the place it was
+  // made with (|kTabOrderKey|). Extensions hear of the tabs whose order
+  // changed since they were last told (chrome.tabs.onMoved) and of the tabs
+  // that went to another window (onDetached, onAttached); the moves up to
+  // |moved| are done.
+  static void ExtensionSetsTabOrder(
+      int moved,
+      const std::vector<std::pair<int, double>>& places);
+
+  // The tabs of a move, once it is done, those still open.
+  using MovedTabs = base::OnceCallback<void(
+      std::vector<base::WeakPtr<content::WebContents>>)>;
+
+  // Magnetite: an extension moves the tabs of |tabs| (chrome.tabs.move): in
+  // their window, or to the window |window_id|, the first to index |index|
+  // among the tabs there that do not move (-1: after the last one; the
+  // client places tabs beside those it gave a place, which come first) and
+  // each further one right after the one before; without |window_id| only
+  // those in the first tab's window move. Or, for |new_window|, to a new
+  // window (chrome.windows.create with tabId). When the tabs are browsers of
+  // their own, their client hears of each one as it is asked, during the
+  // call, as a process message with the browser process as its source:
+  // "magnetite.tab-moved", with four arguments: the id of the move (int),
+  // the id of the browser (CefBrowser::GetIdentifier) whose tab it is to go
+  // beside (int, 0 for none), whether after it (bool), and whether to a new
+  // window (bool). The client places the page there, in the window of that
+  // browser when it is another one, or in a new window, and then says
+  // "magnetite.set-tab-order" (ExtensionSetsTabOrder) with the move's id.
+  // Tabs that are in that order there already are left as they are. |done|
+  // gets the tabs then, or after two seconds without an answer, or at once
+  // when nothing is to move or the client was done during the call.
+  // Returns false for tabs of windows of their own, and when the client
+  // does not handle the first message, which go Chromium's way; true
+  // otherwise, with |error| set when the call fails.
+  static bool ExtensionMovesTabs(
+      const std::vector<content::WebContents*>& tabs,
+      std::optional<int> window_id,
+      int index,
+      bool new_window,
+      std::string* error,
+      MovedTabs done);
 
   virtual ~BrowserDelegate() = default;
 
