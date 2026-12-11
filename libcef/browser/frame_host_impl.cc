@@ -4,12 +4,17 @@
 
 #include "cef/libcef/browser/frame_host_impl.h"
 
+#include <utility>
+#include <vector>
+
 #include "cef/include/cef_request.h"
 #include "cef/include/cef_stream.h"
 #include "cef/include/cef_v8.h"
 #include "cef/include/test/cef_test_helpers.h"
 #include "cef/libcef/browser/browser_host_base.h"
+#include "cef/libcef/browser/chrome/browser_delegate.h"
 #include "cef/libcef/browser/net_service/browser_urlrequest_impl.h"
+#include "cef/libcef/browser/thread_util.h"
 #include "cef/libcef/common/frame_util.h"
 #include "cef/libcef/common/net/url_util.h"
 #include "cef/libcef/common/process_message_impl.h"
@@ -122,6 +127,30 @@ void ShareTabInstead(content::WebContents* web_contents) {
 // application that keeps pinned tabs of its own tells Chromium so, and to
 // extensions the tab is pinned or not as it is in the application.
 constexpr char kSetTabPinnedMessage[] = "magnetite.set-tab-pinned";
+
+// Magnetite: the message a client sends to the browser process on a frame of
+// any of its browsers to say the order of its tabs
+// (cef::BrowserDelegate::ExtensionSetsTabOrder): the last move it has made,
+// then a browser id and a place for each tab; ids are ints, places ints or
+// doubles.
+constexpr char kSetTabOrderMessage[] = "magnetite.set-tab-order";
+
+void SetTabOrder(CefRefPtr<CefListValue> arguments) {
+  const auto number = [&](size_t i) {
+    return arguments->GetType(i) == VTYPE_DOUBLE
+               ? arguments->GetDouble(i)
+               : static_cast<double>(arguments->GetInt(i));
+  };
+  const size_t count = arguments ? arguments->GetSize() : 0;
+  if (count == 0) {
+    return;
+  }
+  std::vector<std::pair<int, double>> places;
+  for (size_t i = 1; i + 1 < count; i += 2) {
+    places.emplace_back(arguments->GetInt(i), number(i + 1));
+  }
+  cef::BrowserDelegate::ExtensionSetsTabOrder(arguments->GetInt(0), places);
+}
 
 void SetTabPinned(content::WebContents* web_contents, bool pinned) {
   tabs::TabInterface* tab =
@@ -366,6 +395,21 @@ void CefFrameHostImpl::SendProcessMessage(
                         }
                       },
                       GetBrowserHostBase(), pinned));
+    return;
+  }
+
+  // Applied at once: a client says the order right before it makes a
+  // browser, whose tab extensions hear of as it is made.
+  if (target_process == PID_BROWSER && message && message->IsValid() &&
+      message->GetName().ToString() == kSetTabOrderMessage) {
+    CefRefPtr<CefListValue> arguments = message->GetArgumentList();
+    if (CEF_CURRENTLY_ON_UIT()) {
+      SetTabOrder(arguments);
+    } else {
+      CEF_POST_TASK(CEF_UIT, base::BindOnce(&SetTabOrder,
+                                            arguments ? arguments->Copy()
+                                                      : nullptr));
+    }
     return;
   }
 
