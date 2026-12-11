@@ -1,0 +1,87 @@
+diff --git media/base/media.cc media/base/media.cc
+--- media/base/media.cc
++++ media/base/media.cc
+@@ -22,6 +22,7 @@
+ #if BUILDFLAG(ENABLE_FFMPEG)
+ #include "third_party/ffmpeg/ffmpeg_features.h"  // nogncheck
+ extern "C" {
++#include <libavcodec/avcodec.h>
+ #include <libavutil/cpu.h>
+ #include <libavutil/log.h>
+ #include <libavutil/mem.h>
+@@ -87,4 +88,26 @@ void InitializeMediaLibraryInSandbox(int64_t libyuv_cpu_flags,
+   GetMediaInstance();
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
++bool IsSystemAacDecoderAvailable() {
++#if BUILDFLAG(ENABLE_FFMPEG)
++  // Opening the decoder is what loads the system's library and looks for
++  // its AAC decoder. Asked once: neither changes while the process runs.
++  static const bool available = [] {
++    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
++    if (!codec) {
++      return false;
++    }
++    AVCodecContext* context = avcodec_alloc_context3(codec);
++    const bool opened = context && avcodec_open2(context, codec, nullptr) >= 0;
++    avcodec_free_context(&context);
++    return opened;
++  }();
++  return available;
++#else
++  return false;
++#endif
++}
++#endif  // BUILDFLAG(IS_LINUX)
++
+ }  // namespace media
+diff --git media/base/media.h media/base/media.h
+--- media/base/media.h
++++ media/base/media.h
+@@ -28,6 +28,14 @@ MEDIA_EXPORT void InitializeMediaLibrary();
+ MEDIA_EXPORT void InitializeMediaLibraryInSandbox(int64_t libyuv_cpu_flags,
+                                                   int64_t libavutil_cpu_flags);
+ 
++#if BUILDFLAG(IS_LINUX)
++// Magnetite: whether AAC can be decoded. FFmpeg has no AAC decoder of its own
++// in this build and hands AAC to the system's libavcodec, which may be
++// missing or built without one. In a sandboxed process the library has to be
++// loaded before the sandbox starts.
++MEDIA_EXPORT bool IsSystemAacDecoderAvailable();
++#endif
++
+ }  // namespace media
+ 
+ #endif  // MEDIA_BASE_MEDIA_H_
+diff --git media/base/supported_types.cc media/base/supported_types.cc
+--- media/base/supported_types.cc
++++ media/base/supported_types.cc
+@@ -295,7 +295,12 @@ bool IsDecoderAV1Supported(const VideoType& type) {
+ 
+ bool IsDecoderAACSupported(const AudioType& type) {
+   if (type.profile != AudioCodecProfile::kXHE_AAC) {
++#if BUILDFLAG(IS_LINUX)
++    // Magnetite: decoded by the system's libavcodec, where there is one.
++    return IsSystemAacDecoderAvailable();
++#else
+     return true;
++#endif
+   }
+ #if BUILDFLAG(ENABLE_MOJO_AUDIO_DECODER) && \
+     (BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN))
+diff --git media/ffmpeg/ffmpeg_common.cc media/ffmpeg/ffmpeg_common.cc
+--- media/ffmpeg/ffmpeg_common.cc
++++ media/ffmpeg/ffmpeg_common.cc
+@@ -1113,7 +1113,10 @@ int32_t HashCodecName(const char* codec_name) {
+ 
+ const char* GetAllowedAudioDecoders() {
+ #if BUILDFLAG(USE_PROPRIETARY_CODECS)
+-#define EXTRA_CODECS ",aac"
++// Magnetite: "aac_at" (macOS) and "aac_system" (Linux) are FFmpeg's AAC
++// decoders that hand the stream to the system; FFmpeg's own is not built
++// there.
++#define EXTRA_CODECS ",aac,aac_at,aac_system"
+ #else
+ #define EXTRA_CODECS
+ #endif
