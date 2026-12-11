@@ -4,6 +4,8 @@
 
 #include "cef/libcef/browser/chrome/chrome_browser_delegate.h"
 
+#include <cmath>
+#include <limits>
 #include <memory>
 
 #include "base/memory/weak_ptr.h"
@@ -279,6 +281,19 @@ std::optional<content::WebContents*> ChromeBrowserDelegate::OpenExtensionTab(
                                : CefDictionaryValue::Create();
   extra_info->SetInt(kExtensionTabIndexKey, index);
   extra_info->SetBool(kExtensionTabPinnedKey, pinned);
+  // Its place among the tabs of the window until the client says it
+  // (BrowserDelegate::kTabOrderKey, which stays): beside |opener| as asked,
+  // else (no index, or an opener without a place, which is infinite) none
+  // yet, after the others. Not the opener's, which the copy holds.
+  const double place =
+      index >= 0
+          ? BrowserDelegate::ExtensionPlaceBeside(opener, /*after=*/index >= 1)
+          : std::numeric_limits<double>::infinity();
+  if (std::isfinite(place)) {
+    extra_info->SetDouble(BrowserDelegate::kTabOrderKey, place);
+  } else {
+    extra_info->Remove(BrowserDelegate::kTabOrderKey);
+  }
 
   CefPopupFeatures popup_features;
   bool no_javascript_access = false;
