@@ -1,5 +1,5 @@
 diff --git third_party/blink/renderer/core/execution_context/build.gni third_party/blink/renderer/core/execution_context/build.gni
-index a158629b41b2614669c068d49b263947b54c3ac3..cf75ffb17366922fbee016c0e6c8f97d626fd402 100644
+index 74d95b6831ec6a08040db56f12d5e091f188540c..149e044bd77d2fcf94d0c32e7271504b8abce8ac 100644
 --- third_party/blink/renderer/core/execution_context/build.gni
 +++ third_party/blink/renderer/core/execution_context/build.gni
 @@ -8,6 +8,8 @@ blink_core_sources_execution_context = [
@@ -166,18 +166,18 @@ index 05fa33e4568e8eea926a0d97c1d83a4000fa6b3f..69875d688e359da85cdd0825fac6c324
  
  }  // namespace blink
 diff --git third_party/blink/renderer/core/html/canvas/html_canvas_element.cc third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-index 2a5404e4cf7c111f20515886466bc45610d6a5b6..68c223ab31e60a5c35402c6319825c36945f488d 100644
+index 1229944cd06dfaeffe411459ff8bdbd872fc23b7..55432de94547f65b75ed742eb87b766e232f93f7 100644
 --- third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 +++ third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-@@ -68,6 +68,7 @@
+@@ -69,6 +69,7 @@
+ #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
  #include "third_party/blink/renderer/core/dom/element.h"
  #include "third_party/blink/renderer/core/dom/element_traversal.h"
- #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 +#include "third_party/blink/renderer/core/execution_context/fingerprint_protection.h"
  #include "third_party/blink/renderer/core/event_type_names.h"
  #include "third_party/blink/renderer/core/fileapi/file.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
-@@ -1458,6 +1459,14 @@ String HTMLCanvasElement::ToDataURLInternal(
+@@ -1474,6 +1475,14 @@ String HTMLCanvasElement::ToDataURLInternal(
        ImageEncoderUtils::ToEncodingMimeType(mime_type);
  
    scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(source_buffer);
@@ -192,7 +192,7 @@ index 2a5404e4cf7c111f20515886466bc45610d6a5b6..68c223ab31e60a5c35402c6319825c36
    if (image_bitmap) {
      std::unique_ptr<ImageDataBuffer> data_buffer =
          ImageDataBuffer::Create(image_bitmap);
-@@ -1562,6 +1571,10 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
+@@ -1577,6 +1586,10 @@ void HTMLCanvasElement::toBlob(V8BlobCallback* callback,
  
    CanvasAsyncBlobCreator* async_creator = nullptr;
    scoped_refptr<StaticBitmapImage> image_bitmap = Snapshot(kBackBuffer);
@@ -204,10 +204,10 @@ index 2a5404e4cf7c111f20515886466bc45610d6a5b6..68c223ab31e60a5c35402c6319825c36
      auto* options = ImageEncodeOptions::Create();
      options->setType(ImageEncoderUtils::MimeTypeName(encoding_mime_type));
 diff --git third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
-index 2a4949728745ed2e5e926676097d3c41f0c49ef3..e305819ca5dd1331e694be6e8b486f0696e8a1f3 100644
+index 0c218d7c36b14313612f55aa6c638c68154ab11f..f932939bdb19b721a7929f635d9f3e584381a339 100644
 --- third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
 +++ third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
-@@ -28,6 +28,7 @@
+@@ -31,6 +31,7 @@
  #include "third_party/blink/renderer/core/event_type_names.h"
  #include "third_party/blink/renderer/core/execution_context/agent.h"
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -215,9 +215,9 @@ index 2a4949728745ed2e5e926676097d3c41f0c49ef3..e305819ca5dd1331e694be6e8b486f06
  #include "third_party/blink/renderer/core/fileapi/blob.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame.h"
-@@ -585,6 +586,11 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+@@ -600,6 +601,11 @@ ScriptPromise<Blob> OffscreenCanvas::convertToBlob(
+   }
  
-   base::TimeTicks start_time = base::TimeTicks::Now();
    scoped_refptr<StaticBitmapImage> image_bitmap = context_->GetImage();
 +  // Magnetite: protection against fingerprinting.
 +  if (const auto key =
@@ -264,10 +264,10 @@ index 51cdc75ceee61457adf719c20188838d51bb4da5..0691988922b93a015e11049370dbe34a
      has_event_listener_ = true;
      StartUpdating();
 diff --git third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index ac508fe5b9570cb2a028cc1e33ae35f0d4efa030..af0b343c8036283b6dfb02faf054db549a21b3db 100644
+index 545555d144b02a2e98d7f2ea0172bbdcea17f09f..ad260278b0a567211fb91e262b8079dd7cedf18e 100644
 --- third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-@@ -43,6 +43,7 @@
+@@ -73,6 +73,7 @@
  #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_text_rendering.h"
  #include "third_party/blink/renderer/bindings/modules/v8/v8_draw_element_image_options.h"
  #include "third_party/blink/renderer/core/css/properties/computed_style_utils.h"
@@ -275,7 +275,7 @@ index ac508fe5b9570cb2a028cc1e33ae35f0d4efa030..af0b343c8036283b6dfb02faf054db54
  #include "third_party/blink/renderer/core/css/style_change_reason.h"
  #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
  #include "third_party/blink/renderer/core/dom/element.h"
-@@ -516,6 +517,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -1643,6 +1644,9 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
  
    scoped_refptr<StaticBitmapImage> snapshot = GetImage();
  
@@ -285,14 +285,15 @@ index ac508fe5b9570cb2a028cc1e33ae35f0d4efa030..af0b343c8036283b6dfb02faf054db54
    // Determine if the array should be zero initialized, or if it will be
    // completely overwritten.
    validate_and_create_params.zero_initialize = false;
-@@ -552,6 +556,15 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+@@ -1678,6 +1682,16 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       return image_data;
      }
  
-     SkPixmap image_data_pixmap = image_data->GetSkPixmap();
 +    // Magnetite: protection against fingerprinting. The pixels are read
 +    // with their changes (made in 8 bits per channel, whatever the format
 +    // asked for).
 +    if (fingerprint_key) {
++      SkPixmap image_data_pixmap = image_data->GetSkPixmap();
 +      magnetite::ReadNoisedPixels(*fingerprint_key,
 +                                  snapshot->PaintImageForCurrentFrame(),
 +                                  image_data_pixmap, sx, sy);
@@ -300,7 +301,7 @@ index ac508fe5b9570cb2a028cc1e33ae35f0d4efa030..af0b343c8036283b6dfb02faf054db54
 +    }
      const bool read_pixels_successful =
          snapshot->PaintImageForCurrentFrame().readPixels(
-             image_data_pixmap.info(), image_data_pixmap.writable_addr(),
+             image_data->GetSkPixmap(), sx, sy);
 diff --git third_party/blink/renderer/modules/keyboard/keyboard_layout.cc third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
 index e2b697b76831d33dd0f9ec382a4af6006e7dc1f0..4c71ab85dd33dffa0c1ede2bccc8b01bba3905e1 100644
 --- third_party/blink/renderer/modules/keyboard/keyboard_layout.cc
@@ -329,7 +330,7 @@ index e2b697b76831d33dd0f9ec382a4af6006e7dc1f0..4c71ab85dd33dffa0c1ede2bccc8b01b
      exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
                                        kKeyboardMapRequestFailedErrorMsg);
 diff --git third_party/blink/renderer/modules/speech/speech_synthesis.cc third_party/blink/renderer/modules/speech/speech_synthesis.cc
-index 891a81543becddf37803a657860a8480fa20b894..bda7bff581fcf7877af9d3f4c81e4694a4afc72b 100644
+index 6c5b40a31326506599f74ef04bdedc888739c5f3..805827069332018632a5b59a5169fb4c23d5d229 100644
 --- third_party/blink/renderer/modules/speech/speech_synthesis.cc
 +++ third_party/blink/renderer/modules/speech/speech_synthesis.cc
 @@ -43,6 +43,7 @@
@@ -397,10 +398,10 @@ index 4bc4b15f4b7ed282c9a42b312d26cda59c886360..ff2e896662be3b2a13e28da3616c2d7e
  
  void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {
 diff --git third_party/blink/renderer/modules/webaudio/offline_audio_context.cc third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-index 0ff28ef1b7403bd14e166868ab084ac637171827..50d25c2f65f9687666c07266c4f26c32b60d0e05 100644
+index a798c39c5263e554667b6f202c209b87710881ee..b1dbb9d72a069797419a5556312910c78ff7513c 100644
 --- third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 +++ third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
-@@ -34,6 +34,7 @@
+@@ -38,6 +38,7 @@
  #include "third_party/blink/renderer/bindings/modules/v8/v8_union_audiocontextrendersizecategory_unsignedlong.h"
  #include "third_party/blink/renderer/core/dom/dom_exception.h"
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -408,27 +409,27 @@ index 0ff28ef1b7403bd14e166868ab084ac637171827..50d25c2f65f9687666c07266c4f26c32
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/modules/webaudio/audio_listener.h"
  #include "third_party/blink/renderer/modules/webaudio/deferred_task_handler.h"
-@@ -442,6 +443,15 @@ void OfflineAudioContext::FireCompletionEvent() {
-       return;
-     }
+@@ -604,6 +605,15 @@ void OfflineAudioContext::OnChunkRendered() {
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
  
-+    // Magnetite: protection against fingerprinting. What was rendered is
-+    // changed once, before the page gets to it.
-+    if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
-+      for (unsigned i = 0; i < rendered_buffer->numberOfChannels(); ++i) {
-+        magnetite::NoiseSamples(*key,
-+                                rendered_buffer->getChannelData(i)->AsSpan());
-+      }
+   CHECK(rendered_buffer);
++  // Magnetite: protection against fingerprinting. What was rendered is
++  // changed once, before the page gets to it (the promise here, and the
++  // completion event with the same buffer).
++  if (const auto key = FingerprintKeyFor(GetExecutionContext())) {
++    for (unsigned i = 0; i < rendered_buffer->numberOfChannels(); ++i) {
++      magnetite::NoiseSamples(*key,
++                              rendered_buffer->getChannelData(i)->AsSpan());
 +    }
-+
-     // Call the offline rendering completion event listener and resolve the
-     // promise too.
-     DispatchEvent(*OfflineAudioCompletionEvent::Create(rendered_buffer));
++  }
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
 diff --git third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955fccd39c2c 100644
+index 2e4f7f70924d4d951c32feb4cade245dd24f0404..1fbda9e5a39e78008cd00af50bbc34c37b50969f 100644
 --- third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -75,6 +75,7 @@
+@@ -76,6 +76,7 @@
  #include "third_party/blink/renderer/bindings/modules/v8/v8_webgl_copy_element_image_config.h"
  #include "third_party/blink/renderer/bindings/modules/v8/webgl_any.h"
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -436,7 +437,7 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955f
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame.h"
  #include "third_party/blink/renderer/core/frame/local_frame_client.h"
-@@ -4216,6 +4217,12 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+@@ -4343,6 +4344,12 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
@@ -449,7 +450,7 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955f
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_RENDERER)));
        }
-@@ -4225,6 +4232,9 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+@@ -4352,6 +4359,9 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedVendorWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
@@ -459,7 +460,7 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955f
          return WebGLAny(script_state,
                          String(ContextGL()->GetString(GL_VENDOR)));
        }
-@@ -5365,6 +5375,62 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+@@ -5496,6 +5506,62 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
    if (isContextLost() || !GetDrawingBuffer())
      return;
  
@@ -522,7 +523,7 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955f
    {
      ScopedDrawingBufferBinder binder(GetDrawingBuffer(), framebuffer);
      if (!binder.Succeeded()) {
-@@ -5372,6 +5438,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+@@ -5503,6 +5569,14 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }
@@ -538,24 +539,24 @@ index b17f336f90c46575d6fc0668a9e85183cdd8c0e6..1bbb9616a97aa50b2b437091df20955f
  
  void WebGLRenderingContextBase::RenderbufferStorageImpl(
 diff --git third_party/blink/renderer/platform/BUILD.gn third_party/blink/renderer/platform/BUILD.gn
-index 6101076273a181fea07fe49ade81946eca6a9b69..f6d5f9d468a03a12294d8f95788e74d9cd909275 100644
+index 3504824bddb2f154befc512bd51ec758d3586630..ddd8cd971c287a91ae681073983a97e03ce613ce 100644
 --- third_party/blink/renderer/platform/BUILD.gn
 +++ third_party/blink/renderer/platform/BUILD.gn
-@@ -1304,6 +1304,8 @@ component("platform") {
+@@ -1380,6 +1380,8 @@ component("platform") {
      "language_detection/language_detection_model.cc",
      "language_detection/language_detection_model.h",
      "link_hash.cc",
 +    "magnetite/fingerprint_noise.cc",
 +    "magnetite/fingerprint_noise.h",
      "link_hash.h",
-     "media/media_player_client.h",
-     "media/media_player_util.cc",
+     "media_capabilities/web_audio_configuration.h",
+     "media_capabilities/web_media_capabilities_info.h",
 diff --git third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3bec9ec6f2
+index 0000000000000000000000000000000000000000..5b8e9f3b27c60f6e32424d5e8bcdbc68fb00fa1a
 --- /dev/null
 +++ third_party/blink/renderer/platform/magnetite/fingerprint_noise.cc
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,264 @@
 +// Copyright 2026 The Magnetite Authors. Licensed under the EUPL 1.2.
 +
 +#include "third_party/blink/renderer/platform/magnetite/fingerprint_noise.h"
@@ -568,13 +569,13 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +
 +#include "base/command_line.h"
 +#include "base/containers/span.h"
++#include "base/no_destructor.h"
 +#include "base/strings/string_number_conversions.h"
 +#include "crypto/hmac.h"
 +#include "crypto/random.h"
 +#include "third_party/blink/renderer/platform/graphics/paint/paint_image.h"
 +#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
 +#include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
-+#include "third_party/blink/renderer/platform/wtf/std_lib_extras.h"
 +#include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 +#include "third_party/skia/include/core/SkBitmap.h"
 +#include "third_party/skia/include/core/SkImage.h"
@@ -590,11 +591,10 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +const char kFingerprintSeedSwitch[] = "magnetite-fingerprint-seed";
 +
 +const std::string& SessionSeed() {
-+  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-+      const std::string, seed,
-+      (base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-+          kFingerprintSeedSwitch)));
-+  return seed;
++  static const base::NoDestructor<std::string> seed(
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kFingerprintSeedSwitch));
++  return *seed;
 +}
 +
 +// The eight bytes of `key` from `offset` on, as a number.
@@ -640,11 +640,10 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +    return std::nullopt;
 +  }
 +  // No website's name starts with a space.
-+  DEFINE_THREAD_SAFE_STATIC_LOCAL(
-+      const std::string, name,
-+      (" " + base::HexEncode(crypto::RandBytesAsVector(16))));
++  static const base::NoDestructor<std::string> name(
++      " " + base::HexEncode(crypto::RandBytesAsVector(16)));
 +  return crypto::hmac::SignSha256(base::as_byte_span(seed),
-+                                  base::as_byte_span(name));
++                                  base::as_byte_span(*name));
 +}
 +
 +void NoisePixels(const FingerprintKey& key,
@@ -722,8 +721,7 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +      part.size() == info.dimensions()) {
 +    // From the picture's first pixel on and nothing outside it, as a read of
 +    // the whole picture is: without a copy.
-+    if (!image.readPixels(info, destination.writable_addr(),
-+                          destination.rowBytes(), x, y)) {
++    if (!image.readPixels(destination, x, y)) {
 +      return fail();
 +    }
 +    // SAFETY: the pixmap describes computeByteSize() bytes at its address.
@@ -743,8 +741,8 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +  }
 +  // A read from the graphics process can fail without saying so.
 +  wider.eraseColor(SK_ColorTRANSPARENT);
-+  if (!image.readPixels(wider.info(), wider.getPixels(), wider.rowBytes(),
-+                        part.left() - column, part.top() - row)) {
++  if (!image.readPixels(wider.pixmap(), part.left() - column,
++                        part.top() - row)) {
 +    return fail();
 +  }
 +  // SAFETY: the bitmap owns computeByteSize() bytes at getPixels().
@@ -791,8 +789,7 @@ index 0000000000000000000000000000000000000000..417a5b156eddd53daa80ce5f1ff8bd3b
 +  }
 +  // A read from the graphics process can fail without saying so.
 +  bitmap.eraseColor(SK_ColorTRANSPARENT);
-+  if (!paint_image.readPixels(info, bitmap.getPixels(), bitmap.rowBytes(), 0,
-+                              0)) {
++  if (!paint_image.readPixels(bitmap.pixmap(), 0, 0)) {
 +    return nullptr;
 +  }
 +  // SAFETY: the bitmap owns computeByteSize() bytes at getPixels().

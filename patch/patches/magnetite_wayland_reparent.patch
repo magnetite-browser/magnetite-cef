@@ -1,8 +1,9 @@
 diff --git ui/ozone/platform/wayland/host/wayland_bubble.cc ui/ozone/platform/wayland/host/wayland_bubble.cc
+index ba23af3cf0360f54dbd29c39af05573ba0afdea3..d90187885593bdbb5e4b0e148dd1da10c2aa068c 100644
 --- ui/ozone/platform/wayland/host/wayland_bubble.cc
 +++ ui/ozone/platform/wayland/host/wayland_bubble.cc
-@@ -102,6 +102,28 @@
-   WaylandWindow::Deactivate();
+@@ -138,6 +138,36 @@ void WaylandBubble::Deactivate() {
+   }
  }
  
 +void WaylandBubble::SetParentWidget(gfx::AcceleratedWidget parent) {
@@ -15,9 +16,17 @@ diff --git ui/ozone/platform/wayland/host/wayland_bubble.cc ui/ozone/platform/wa
 +  // another one, in the parent of that moment.
 +  const bool shown = !!subsurface_;
 +  if (shown) {
++    auto weak_this = AsWeakPtr();
 +    Hide();
++    if (!weak_this) {
++      return;
++    }
 +  }
 +  if (parent_window()) {
++    // Hide may have left the old wl_subsurface with the old parent until its
++    // next frame (RemoveChildSubsurface). Destroy it now, as Show does in its
++    // own parent: a second wl_subsurface for the surface is a protocol error.
++    parent_window()->RemoveChildSubsurface(GetWidget(), nullptr, {});
 +    parent_window()->RemoveBubble(this);
 +  }
 +  set_parent_window(new_parent);
@@ -31,9 +40,10 @@ diff --git ui/ozone/platform/wayland/host/wayland_bubble.cc ui/ozone/platform/wa
    auto weak_this = AsWeakPtr();
    WaylandWindow::UpdateWindowScale(update_bounds);
 diff --git ui/ozone/platform/wayland/host/wayland_bubble.h ui/ozone/platform/wayland/host/wayland_bubble.h
+index 57cd8721e69dc7049e0e286647e5865d6fd7fcdb..fa187f13912525a36ed90dd943d4df29f693cc5d 100644
 --- ui/ozone/platform/wayland/host/wayland_bubble.h
 +++ ui/ozone/platform/wayland/host/wayland_bubble.h
-@@ -32,6 +32,7 @@
+@@ -37,6 +37,7 @@ class WaylandBubble final : public WaylandWindow {
    void SetInputRegion(std::optional<std::vector<gfx::Rect>> region_px) override;
    void Activate() override;
    void Deactivate() override;
@@ -42,9 +52,10 @@ diff --git ui/ozone/platform/wayland/host/wayland_bubble.h ui/ozone/platform/way
    // WaylandWindow overrides:
    void UpdateWindowScale(bool update_bounds) override;
 diff --git ui/platform_window/platform_window.cc ui/platform_window/platform_window.cc
+index 23b06d2dd317648b984148ccb0d629214ddf0afe..eb6e373b190e8da6c7ac267bcb348d1d062869b0 100644
 --- ui/platform_window/platform_window.cc
 +++ ui/platform_window/platform_window.cc
-@@ -18,6 +18,8 @@
+@@ -18,6 +18,8 @@ bool PlatformWindow::ShouldWindowContentsBeTransparent() const {
    return false;
  }
  
@@ -54,9 +65,10 @@ diff --git ui/platform_window/platform_window.cc ui/platform_window/platform_win
  
  ZOrderLevel PlatformWindow::GetZOrderLevel() const {
 diff --git ui/platform_window/platform_window.h ui/platform_window/platform_window.h
+index 2c4f6359b5fd2ccfac796bbee3a4b45cbcf7c4d5..6c5dc3724a9182534cdc5a38cef6e6cb24bea955 100644
 --- ui/platform_window/platform_window.h
 +++ ui/platform_window/platform_window.h
-@@ -131,6 +131,10 @@
+@@ -131,6 +131,10 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) PlatformWindow
    // default returns false.
    virtual bool ShouldWindowContentsBeTransparent() const;
  
@@ -68,9 +80,10 @@ diff --git ui/platform_window/platform_window.h ui/platform_window/platform_wind
    // support ordering, should not implement these methods as the default
    // implementation always returns ZOrderLevel::kNormal value.
 diff --git ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index 7eb2057a4b7bd215ce89abb51194721c7f41f598..309f2c1cb02120a08f63bf6f29c03a14399556ec 100644
 --- ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
 +++ ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
-@@ -648,6 +648,9 @@
+@@ -651,6 +651,9 @@ void DesktopWindowTreeHostPlatform::SetParent(gfx::AcceleratedWidget parent) {
    if (window_parent_) {
      window_parent_->window_children_.insert(this);
    }

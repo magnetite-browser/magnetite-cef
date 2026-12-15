@@ -1,9 +1,10 @@
 diff --git chrome/browser/ui/views/frame/browser_view.cc chrome/browser/ui/views/frame/browser_view.cc
+index 12c6d09eab416c302c88c92a849fdfd3ae07145c..ab87bf69d1e4c2afb4b084114941cfc8ad898d6b 100644
 --- chrome/browser/ui/views/frame/browser_view.cc
 +++ chrome/browser/ui/views/frame/browser_view.cc
-@@ -1735,11 +1735,17 @@
-     }
+@@ -1562,11 +1562,17 @@ void BrowserView::Activate() {
    }
+ #endif
  
 -#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_CHROMEOS)
 -  // Update the list managed by `BrowserList` synchronously the same way
@@ -24,7 +25,7 @@ diff --git chrome/browser/ui/views/frame/browser_view.cc chrome/browser/ui/views
    browser_widget_->Activate();
  }
  
-@@ -4196,6 +4202,18 @@
+@@ -4103,6 +4109,18 @@ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
      }
    }
  
@@ -43,7 +44,7 @@ diff --git chrome/browser/ui/views/frame/browser_view.cc chrome/browser/ui/views
    ExtensionKeybindingRegistryViews::From(browser_)->OnHostActivationChanged(
        active);
  }
-@@ -6087,10 +6105,19 @@
+@@ -6083,10 +6101,19 @@ void BrowserView::PaintAsActiveChanged() {
    // TODO: Unify semantics of "active" between the BrowserList and
    // BrowserWindowInterface clients. The latter is more accurate definition
    // where the top level window or any of its child widgets can have focus.

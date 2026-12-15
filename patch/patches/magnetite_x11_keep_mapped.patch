@@ -1,8 +1,8 @@
 diff --git ui/ozone/platform/x11/x11_window.cc ui/ozone/platform/x11/x11_window.cc
-index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca7811f950fda 100644
+index 3e77e23fab4a444e6f9a4142f9b4e5fe625cee39..b344df837d7cce5e6d9a9a5be5ee619d85969b0b 100644
 --- ui/ozone/platform/x11/x11_window.cc
 +++ ui/ozone/platform/x11/x11_window.cc
-@@ -508,6 +508,11 @@ void X11Window::Show(bool inactive) {
+@@ -538,6 +538,11 @@ void X11Window::Show(bool inactive) {
      return;
    }
  
@@ -14,16 +14,21 @@ index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca781
    Map(inactive);
  }
  
-@@ -519,11 +524,100 @@ void X11Window::Hide() {
+@@ -549,14 +554,103 @@ void X11Window::Hide() {
    // Make sure no resize task will run after the window is unmapped.
    CancelResize();
  
 -  connection_->WithdrawWindow(xwindow_);
+-  if (auto* window_cache = x11::WindowCache::instance()) {
+-    window_cache->OnWindowUnmappedLocally(xwindow_);
 +  if (keep_mapped_while_hidden_) {
 +    HideWhileMapped();
 +  } else {
 +    connection_->WithdrawWindow(xwindow_);
-+  }
++    if (auto* window_cache = x11::WindowCache::instance()) {
++      window_cache->OnWindowUnmappedLocally(xwindow_);
++    }
+   }
    window_mapped_in_client_ = false;
    map_pending_ = false;
  }
@@ -116,19 +121,19 @@ index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca781
  void X11Window::Close() {
    if (is_shutting_down_) {
      return;
-@@ -1179,6 +1273,11 @@ void X11Window::SetOpaqueRegion(
- 
- void X11Window::SetInputRegion(
-     std::optional<std::vector<gfx::Rect>> region_px) {
+@@ -1274,6 +1368,11 @@ void X11Window::SetInputRegion(
+   if (!accept_events_) {
+     return;
+   }
 +  // Magnetite: a window hidden while mapped takes it when shown again.
 +  input_region_px_ = region_px;
 +  if (hidden_while_mapped_) {
 +    return;
 +  }
    if (!region_px.has_value() || region_px->empty()) {
-     // Reset the input region.
      connection_->shape().Mask({
-@@ -1334,6 +1433,10 @@ bool X11Window::CanResetOverrideRedirect() const {
+         .operation = x11::Shape::So::Set,
+@@ -1435,6 +1534,10 @@ bool X11Window::CanResetOverrideRedirect() const {
    return ui::GuessWindowManager() != ui::WindowManagerName::WM_RATPOISON;
  }
  
@@ -139,10 +144,10 @@ index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca781
  void X11Window::SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) {
    x11_extension_delegate_ = delegate;
  }
-@@ -2306,7 +2409,12 @@ void X11Window::OnFocusEvent(bool focus_in,
-     }
+@@ -2619,7 +2722,12 @@ void X11Window::OnFocusEvent(bool focus_in,
+   if (!notify_grab) {
+     pointer_focus_deferred_ = false;
    }
- 
 -  ignore_keyboard_input_ = false;
 +  // Magnetite: a window hidden while mapped stays inactive and passes the
 +  // keyboard on (before the call below, which may close this window).
@@ -153,7 +158,7 @@ index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca781
  
    AfterActivationStateChanged();
  }
-@@ -2590,6 +2698,15 @@ void X11Window::UnconfineCursor() {
+@@ -2913,6 +3021,15 @@ void X11Window::UnconfineCursor() {
  
  void X11Window::UpdateWindowRegion(
      std::unique_ptr<std::vector<x11::Rectangle>> region) {
@@ -170,18 +175,18 @@ index 7f3275d0114d74a59a1fb08c11c859cb4a791910..2dbefbeffa3296623839b18bd42ca781
      connection_->shape().Rectangles(x11::Shape::RectanglesRequest{
          .operation = x11::Shape::So::Set,
 diff --git ui/ozone/platform/x11/x11_window.h ui/ozone/platform/x11/x11_window.h
-index 41904ec1f607bc82931eec2e408a5c1304d3d02a..a39077383758cb33aa1701f4d02c6c27055a66b2 100644
+index 0ad45d90a54ba0ed7e28c74dbc6704b888f821ec..2f9e83ccda779340133cdacc52f53b2f428e31b6 100644
 --- ui/ozone/platform/x11/x11_window.h
 +++ ui/ozone/platform/x11/x11_window.h
-@@ -153,6 +153,7 @@ class X11Window : public PlatformWindow,
+@@ -178,6 +178,7 @@ class X11Window : public PlatformWindow,
    void LowerXWindow() override;
    void SetOverrideRedirect(bool override_redirect) override;
    bool CanResetOverrideRedirect() const override;
 +  void SetKeepMappedWhileHidden(bool keep) override;
    void SetX11ExtensionDelegate(X11ExtensionDelegate* delegate) override;
    bool IsWmSyncActiveForTest() override;
- 
-@@ -253,6 +254,12 @@ class X11Window : public PlatformWindow,
+   void OnFrameTypeChanged() override;
+@@ -282,6 +283,12 @@ class X11Window : public PlatformWindow,
    void CreateXWindow(const PlatformWindowInitProperties& properties);
    void CloseXWindow();
    void Map(bool inactive = false);
@@ -193,8 +198,8 @@ index 41904ec1f607bc82931eec2e408a5c1304d3d02a..a39077383758cb33aa1701f4d02c6c27
 +  void ActivateTransientParent();
    void SetWMStateFullscreen(bool fullscreen);
    void SetWMStateMaximize(bool maximize);
-   bool IsActive() const;
-@@ -424,6 +431,15 @@ class X11Window : public PlatformWindow,
+   bool IsTargetedBy(const x11::Event& xev) const;
+@@ -464,6 +471,15 @@ class X11Window : public PlatformWindow,
    // UnmapNotify arrives (or the request is withdrawn).  See IsMapPending().
    bool map_pending_ = false;
  
@@ -211,7 +216,7 @@ index 41904ec1f607bc82931eec2e408a5c1304d3d02a..a39077383758cb33aa1701f4d02c6c27
    // `last_set_bounds_px_` should be treated as the current bounds.  Otherwise,
    // the bounds from `geometry_cache_` should be used.
 diff --git ui/platform_window/extensions/x11_extension.h ui/platform_window/extensions/x11_extension.h
-index d11f20464ed4120f41620f9dfc389178a41abcf0..b6f7dfdbe194c16efc985f0036a6f3e89cc48848 100644
+index d60578032703e4f35f481c0c57a33694c8578c9e..d2f763b6b7b27ef5bd1e7b328c44cb8a649c5741 100644
 --- ui/platform_window/extensions/x11_extension.h
 +++ ui/platform_window/extensions/x11_extension.h
 @@ -44,6 +44,12 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) X11Extension {
