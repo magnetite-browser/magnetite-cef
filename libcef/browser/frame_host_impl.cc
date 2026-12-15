@@ -152,6 +152,20 @@ void SetTabOrder(CefRefPtr<CefListValue> arguments) {
   cef::BrowserDelegate::ExtensionSetsTabOrder(arguments->GetInt(0), places);
 }
 
+// Magnetite: the message a client sends to the browser process on a frame of
+// a browser (`CefFrame::SendProcessMessage` with `PID_BROWSER`) to go to
+// another entry of the browser's history, with one int argument: how many
+// entries back (negative) or forward, as an entry of a back button's menu
+// does. Nothing happens for an entry the history does not have.
+constexpr char kGoToOffsetMessage[] = "magnetite.go-to-offset";
+
+void GoToOffset(content::WebContents* web_contents, int offset) {
+  content::NavigationController& controller = web_contents->GetController();
+  if (offset != 0 && controller.CanGoToOffset(offset)) {
+    controller.GoToOffset(offset);
+  }
+}
+
 void SetTabPinned(content::WebContents* web_contents, bool pinned) {
   tabs::TabInterface* tab =
       tabs::TabInterface::MaybeGetFromContents(web_contents);
@@ -395,6 +409,22 @@ void CefFrameHostImpl::SendProcessMessage(
                         }
                       },
                       GetBrowserHostBase(), pinned));
+    return;
+  }
+
+  if (target_process == PID_BROWSER && message && message->IsValid() &&
+      message->GetName().ToString() == kGoToOffsetMessage) {
+    CefRefPtr<CefListValue> arguments = message->GetArgumentList();
+    const int offset =
+        arguments && arguments->GetSize() > 0 ? arguments->GetInt(0) : 0;
+    CEF_POST_TASK(CEF_UIT,
+                  base::BindOnce(
+                      [](CefRefPtr<CefBrowserHostBase> browser, int offset) {
+                        if (browser && browser->GetWebContents()) {
+                          GoToOffset(browser->GetWebContents(), offset);
+                        }
+                      },
+                      GetBrowserHostBase(), offset));
     return;
   }
 

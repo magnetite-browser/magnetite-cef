@@ -1,0 +1,3 @@
+# history-offset
+
+The client can go to any entry of a browser's history in one step, which the menu of a back or forward button needs (an entry three pages back). CEF's `CefBrowser` only goes one entry back or forward, and several such calls in a row are several navigations. With the patch `CefFrame::SendProcessMessage` with `PID_BROWSER` as the target and the message `magnetite.go-to-offset`, with one int argument (negative for back), goes that many entries from the current one on the UI thread (Chromium's own `NavigationController::GoToOffset`); an entry the history does not have is ignored. Builds on `tab-share-instead`, next to whose message it takes its own. The CEF API stays as it is. The same code on every platform. Not built or tried yet.
