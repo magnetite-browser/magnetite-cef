@@ -1,5 +1,5 @@
 diff --git ui/ozone/platform/x11/x11_window.cc ui/ozone/platform/x11/x11_window.cc
-index 3e77e23fab4a444e6f9a4142f9b4e5fe625cee39..b344df837d7cce5e6d9a9a5be5ee619d85969b0b 100644
+index 3e77e23fab4a444e6f9a4142f9b4e5fe625cee39..d8b46076610a8ece2c8da76381b439220b11aa69 100644
 --- ui/ozone/platform/x11/x11_window.cc
 +++ ui/ozone/platform/x11/x11_window.cc
 @@ -538,6 +538,11 @@ void X11Window::Show(bool inactive) {
@@ -59,7 +59,7 @@ index 3e77e23fab4a444e6f9a4142f9b4e5fe625cee39..b344df837d7cce5e6d9a9a5be5ee619d
 +  for (const char* name :
 +       {"_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER",
 +        "_KDE_NET_WM_STATE_SKIP_SWITCHER"}) {
-+    x11::Atom state = x11::GetAtom(name);
++    x11::Atom state = connection_->GetAtom(name);
 +    if (!HasWMSpecProperty(window_properties_, state)) {
 +      ui::SetWMSpecState(xwindow_, true, state, x11::Atom::None);
 +      hidden_wm_states_.push_back(state);

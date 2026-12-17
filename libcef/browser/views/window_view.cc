@@ -748,7 +748,7 @@ void CefWindowView::CreateWidget(gfx::AcceleratedWidget parent_widget) {
   // window's frame. Views asks for the compositor's frame unless the widget
   // was made without the standard one, which this file does on Windows
   // only; a frameless window then gets the compositor's title bar on top of
-  // its own. Under X11 SetUseOSWindowFrame (below) removes the frame.
+  // its own. Under X11 SetMotifWmHints (below) removes the frame.
   if (is_frameless_ && !UsesX11()) {
     widget->set_frame_type(views::Widget::FrameType::kForceCustom);
     widget->FrameTypeChanged();
