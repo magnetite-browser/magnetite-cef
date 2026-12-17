@@ -593,9 +593,12 @@ build() {
   # Before every build, also of an output configured earlier: its args.gn
   # is a file on the machine.
   check_args
+  # A failed build names the files that do not compile, up to 100 of them,
+  # not the first one only: on a new Chromium version several may need a
+  # fix, and a run can take hours. It takes up to a full build to fail.
   # shellcheck disable=SC2086 # TARGETS is a list
-  NINJA_STATUS="[%p %f/%t %e] " "$NINJA" -C "$OUT" -j "$(getconf _NPROCESSORS_ONLN)" $TARGETS ||
-    fail "ninja failed with exit code $?."
+  NINJA_STATUS="[%p %f/%t %e] " "$NINJA" -C "$OUT" -j "$(getconf _NPROCESSORS_ONLN)" -k 100 $TARGETS ||
+    fail "ninja failed with exit code $?: each file that did not compile is in the log above as 'FAILED:'."
   echo "Disk: $(disk)"
 }
 
