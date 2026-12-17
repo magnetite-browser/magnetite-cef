@@ -150,8 +150,9 @@ followed yet, name the newer Chromium version of the same branch with the
 same CEF commit (`156.0.31+ge603d97+chromium-156.0.8078.150`) and, as the
 CEF version has a release already, a revision. CEF's patches and ours are put
 onto that Chromium version; if one does not apply, the build stops and CEF
-(or our patch) has to follow first. The release notes say which Chromium
-version CEF was made for.
+(or our patch) has to follow first. A commit on the branch can fit one of
+CEF's patches to the newer Chromium: the build then puts our version of it
+on. The release notes say which Chromium version CEF was made for.
 
 The run then waits for approval: its jobs start once a reviewer of the
 environment `build` (Settings → Environments) approved it on the run's page.

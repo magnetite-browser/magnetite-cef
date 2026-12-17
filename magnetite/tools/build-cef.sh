@@ -281,9 +281,46 @@ sync() {
   local gclient='      "}]"'
   [[ -z "$CROSS_OS" || "$(grep -cxF -- "$gclient" "$WORK/automate-git.orig.py")" == 1 ]] ||
     fail "automate-git.py has changed: no single line '$gclient' to end .gclient at"
-  GCLIENT_END="      \"}]\\ntarget_os = ['$CROSS_OS']\"" awk -v hooks="$hooks" \
+  # The tool puts CEF's patches onto Chromium from src/cef, which has CEF's
+  # files then: ours come in after the update (apply_our_changes). Where a
+  # commit of ours fits one of CEF's patches to a newer Chromium, the tool
+  # takes our version of it instead: it copies our patch files over CEF's
+  # before each run of the patcher that applies them. Not before the one
+  # that takes them out ahead of the CEF checkout, where src/cef may still
+  # be another CEF version. That one goes by CEF's files, so our version of
+  # a patch must touch the same files as CEF's; and runhooks.patch, which
+  # the tool applies on its own, stays CEF's.
+  local updater="def run_patch_updater(args='', output_file=None):"
+  [[ "$(grep -cxF -- "$updater" "$WORK/automate-git.orig.py")" == 1 ]] ||
+    fail "automate-git.py has changed: no single line '$updater' to take our patch files in at"
+  GCLIENT_END="      \"}]\\ntarget_os = ['$CROSS_OS']\"" OUR_PATCHES="$(cat <<'EOF'
+def magnetite_patch_files():
+  """ Our version of each of CEF's patch files (Magnetite's build-cef.sh). """
+  import filecmp
+  ours = os.environ['MAGNETITE_PATCHES']
+  patches = os.path.join(cef_src_dir, 'patch', 'patches')
+  for name in sorted(os.listdir(patches)):
+    source = os.path.join(ours, name)
+    target = os.path.join(patches, name)
+    if os.path.isfile(source) and not filecmp.cmp(source, target, shallow=False):
+      msg('Taking our version of %s' % name)
+      shutil.copyfile(source, target)
+
+EOF
+)" OUR_PATCHES_CALL="$(cat <<'EOF'
+  if args in ('', '--reapply --restore'):
+    magnetite_patch_files()
+EOF
+)" awk -v hooks="$hooks" -v updater="$updater" \
     -v gclient="$gclient" -v cross="$CROSS_OS" '
     cross != "" && $0 == gclient { print ENVIRON["GCLIENT_END"]; next }
+    $0 == updater {
+      print ENVIRON["OUR_PATCHES"]
+      print ""
+      print
+      print ENVIRON["OUR_PATCHES_CALL"]
+      next
+    }
     { print }
     $0 == hooks {
       print "  if cef_dir == cef_src_dir:"
@@ -347,8 +384,9 @@ sync() {
   # CEF's checkout tool: CEF at the commit, Chromium at CHROMIUM_VERSION,
   # Chromium's hooks (clang, rust ...) and the PGO profiles official builds
   # optimise with. For a Chromium version other than the one CEF names, the
-  # tool puts CEF's patches onto it and stops when one does not apply; CEF
-  # then has to follow first. With --fast-update it
+  # tool puts CEF's patches onto it and stops when one does not apply; CEF,
+  # or a commit of ours that fits the patch (taken in, above), then has to
+  # follow first. With --fast-update it
   # moves an existing tree to the version: it takes CEF's patches out of
   # Chromium, checks out, puts them back, and restores every patched file
   # that came out the same, so ninja does not build it again. It keeps the
@@ -358,7 +396,8 @@ sync() {
   # the tree is at already: every patch of CEF's is taken out by its files and
   # put back with `patch`, which fits a patch to a newer Chromium, or the run
   # stops. Below, the patch files are saved from the tree.
-  python3 "$WORK/automate-git.py" --download-dir="$WORK" \
+  MAGNETITE_PATCHES="$REPO_DIR/patch/patches" \
+    python3 "$WORK/automate-git.py" --download-dir="$WORK" \
     --depot-tools-dir="$WORK/depot_tools" --branch="$CEF_BRANCH" \
     --checkout="$CEF_COMMIT" --chromium-checkout="refs/tags/$CHROMIUM_VERSION" \
     --with-pgo-profiles --fast-update --force-update \
@@ -374,8 +413,9 @@ sync() {
   # out other than before. On a tree already at the version, the reset above
   # had brought CEF's original back, which the patcher found neither applied
   # nor missing (webkit_move_pip on 156.0.8078.142). Each patch is saved from
-  # the tree now, which holds all of CEF's patches after the update, and only
-  # CEF's: ours come out before and go into CEF after this.
+  # the tree now, which holds all of CEF's patches after the update (in our
+  # version where we fitted one), and only CEF's: ours come out before and go
+  # into CEF after this.
   (cd "$SRC/cef" && python3 tools/patch_updater.py --resave) ||
     fail "CEF's patches could not be saved from the tree: see the patch updater's message above."
 
@@ -435,8 +475,13 @@ apply_our_changes() {
     fail "No common commit of $ours and CEF's branch (origin/$CEF_BRANCH in $SRC/cef)."
   [[ "$base" == "$(git -C "$SRC/cef" rev-parse HEAD)" ]] ||
     fail "Our commit $ours is based on CEF's commit $base, not on the commit of CEF $SHORT_VERSION ($CEF_COMMIT). Build the CEF version it is based on, from the branch for it."
-  git -C "$SRC/cef" -c diff.noprefix=false diff --no-color --no-ext-diff --binary HEAD refs/magnetite/ours -- "${CEF_PATHS[@]}" |
-    git -C "$SRC/cef" apply --whitespace=nowarn ||
+  # Our versions of CEF's own patch files went in with the update and were
+  # saved from the tree since (sync); our own patch files go in now.
+  local diff=(git -C "$SRC/cef" -c diff.noprefix=false diff --no-color --no-ext-diff --no-renames --binary HEAD refs/magnetite/ours)
+  {
+    "${diff[@]}" -- "${CEF_PATHS[@]}" ':(exclude)patch/patches' &&
+      "${diff[@]}" --diff-filter=A -- patch/patches
+  } | git -C "$SRC/cef" apply --whitespace=nowarn ||
     fail "Our changes ($ours) do not apply to CEF $CEF_VERSION as the update left it: see git's message above."
 }
 
