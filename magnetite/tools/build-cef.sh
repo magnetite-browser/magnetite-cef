@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds CEF's minimal binary distribution from source, with the H.264, AAC
-# and HEVC decoders the official builds leave out, for the machine it runs on:
+# Builds CEF's minimal binary distribution from source, with H.264, AAC and
+# HEVC, which the official builds leave out, for the machine it runs on:
 # macOS on Apple silicon (macosarm64) or Linux on x86_64 (linux64).
 #
 #   local                   check out or update the tree, build, distrib
@@ -247,6 +247,20 @@ ffmpeg_branding = "Chrome"
 media_use_openh264 = true
 rtc_use_h264 = true'
 
+# The repository a patch file of CEF's list ($1) is for, as a path in
+# Chromium's tree: 'path' of its entry in the tree's patch.cfg, and nothing
+# for Chromium's own.
+patch_repository() {
+  python3 - "$SRC/cef/patch/patch.cfg" "$(basename "$1" .patch)" << 'EOF'
+import sys
+
+scope = {}
+with open(sys.argv[1]) as cfg:
+    exec(cfg.read(), scope)
+print(next((p.get("path", "") for p in scope["patches"] if p["name"] == sys.argv[2]), ""))
+EOF
+}
+
 # Brings the tree in WORK to CEF_VERSION with our changes applied. The first time that is a full checkout of Chromium with its git
 # history, which an update needs. After that it is an update in place: git
 # rewrites only the files that differ between the versions, and ninja builds
@@ -318,17 +332,20 @@ sync() {
   # neither applied nor missing. Only our own hunks are taken back, file by
   # file: a file may carry CEF's changes too, and after a build that stopped
   # a patch may be there in part. A hunk that is there and does not come out
-  # stops the build.
+  # stops the build. A patch for a repository of its own inside the tree
+  # (FFmpeg) names it in patch.cfg and comes out of that one.
   if [[ -d "$SRC/cef" ]]; then
-    local ours file
+    local ours file repository
     for ours in "$SRC"/cef/patch/patches/magnetite_*.patch; do
       [[ -f "$ours" ]] || continue
       echo "Taking $(basename "$ours") out of Chromium"
+      repository="$SRC/$(patch_repository "$ours")" ||
+        fail "Cannot read $SRC/cef/patch/patch.cfg for $(basename "$ours")."
       sed -n 's|^+++ ||p' "$ours" | while IFS= read -r file; do
         # Not there is fine; there but not coming out (a full disk, a file
         # that cannot be written) is not: nothing later would find it.
-        if git -C "$SRC" apply -p0 -R --ignore-whitespace --check --include="$file" "$ours" 2> /dev/null; then
-          git -C "$SRC" apply -p0 -R --ignore-whitespace --include="$file" "$ours" ||
+        if git -C "$repository" apply -p0 -R --ignore-whitespace --check --include="$file" "$ours" 2> /dev/null; then
+          git -C "$repository" apply -p0 -R --ignore-whitespace --include="$file" "$ours" ||
             fail "$(basename "$ours") does not come out of $file: see git's message above (disk space, the file's permissions), then run the build again; if that does not help, run it with \"fresh\"."
         else
           echo "  $file: not in it, left as it is"
@@ -551,7 +568,28 @@ build() {
   # shellcheck disable=SC2086 # TARGETS is a list
   NINJA_STATUS="[%p %f/%t %e] " "$NINJA" -C "$OUT" -j "$(getconf _NPROCESSORS_ONLN)" $TARGETS ||
     fail "ninja failed with exit code $?."
+  check_aac_decoder
   echo "Disk: $(disk)"
+}
+
+# On macOS and Linux the system decodes AAC (magnetite/patches/system-aac.md)
+# and the library holds no AAC decoder: FFmpeg's own must not be in it, and
+# the one that hands the stream to the system must. Each is known by a name
+# it carries: an option of FFmpeg's decoder, the other two's own names.
+check_aac_decoder() {
+  local library ours
+  case "$PLATFORM" in
+    macos*) library="$OUT/Chromium Embedded Framework.framework/Chromium Embedded Framework" ours=at_aac_dec ;;
+    linux*) library="$OUT/libcef.so" ours=aac_system ;;
+    *) return 0 ;;
+  esac
+  [[ -f "$library" ]] || fail "No library to check at $library."
+  # grep -c: without a match it prints 0 and fails, which is the answer here.
+  [[ "$(grep -a -c -F dual_mono_mode "$library" || true)" == 0 ]] ||
+    fail "FFmpeg's own AAC decoder is in $library; a build for $PLATFORM must not have it."
+  [[ "$(grep -a -c -F "$ours" "$library" || true)" != 0 ]] ||
+    fail "The AAC decoder that hands the stream to the system ($ours) is not in $library."
+  echo "AAC: decoded by the system ($ours); FFmpeg's own decoder is not in the library"
 }
 
 # Makes the minimal distribution, the kind Magnetite's build otherwise
@@ -927,7 +965,7 @@ publish() {
     origin="- Built from $GITHUB_SHA with \`magnetite/tools/build-cef.sh local\` on a machine of the Magnetite maintainers, not by the workflow, so it has no attestation. Each SHA-256 is in the file next to its archive."
   fi
   {
-    echo "CEF $CEF_VERSION, the minimal distribution (${platforms#, }; macosarm64 is macOS on Apple silicon, macosx64 macOS on Intel, linux64 Linux on x86_64, linuxarm64 Linux on arm64, windows64 Windows on x86_64), built from source with the H.264, AAC and HEVC decoders that the official builds leave out."
+    echo "CEF $CEF_VERSION, the minimal distribution (${platforms#, }; macosarm64 is macOS on Apple silicon, macosx64 macOS on Intel, linux64 Linux on x86_64, linuxarm64 Linux on arm64, windows64 Windows on x86_64), built from source with H.264, AAC and HEVC, which the official builds leave out. On macOS and Linux the system decodes AAC and the library has no AAC decoder."
     echo
     echo "$origin"
     for archive in "${ARCHIVES[@]}"; do
