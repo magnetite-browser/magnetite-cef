@@ -62,7 +62,7 @@ CEF_COMMIT="${commit%%+*}"
 # --no-depot-tools-update). For a version that names none, pick one on
 # purpose (git ls-remote https://chromium.googlesource.com/chromium/tools/depot_tools.git main).
 # The release notes record it.
-DEPOT_TOOLS_COMMIT="${DEPOT_TOOLS_COMMIT:-132599ebbd8d22d1b1bd5ea703a6d3bc493edd71}"
+DEPOT_TOOLS_COMMIT="${DEPOT_TOOLS_COMMIT:-2e69d2953ddf4a4c671c701773991ff68475db00}"
 # A commit, not a branch: a name would be another commit on another day.
 if [[ ! "$DEPOT_TOOLS_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::DEPOT_TOOLS_COMMIT is not a full commit hash: $DEPOT_TOOLS_COMMIT" >&2
