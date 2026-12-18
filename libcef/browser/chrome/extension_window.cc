@@ -16,6 +16,7 @@
 
 #include "base/containers/flat_map.h"
 #include "base/functional/bind.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
@@ -45,6 +46,7 @@
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_event_histogram_value.h"
 #include "extensions/common/error_utils.h"
+#include "extensions/common/event_args.h"
 #include "ui/base/base_window.h"
 #include "ui/views/widget/widget.h"
 
@@ -215,9 +217,9 @@ void TellTabEvent(BrowserWindowInterface* browser,
   if (!contents || !router) {
     return;
   }
-  base::ListValue arguments;
-  arguments.Append(extensions::ExtensionTabUtil::GetTabId(contents));
-  arguments.Append(std::move(info));
+  auto arguments = base::MakeRefCounted<extensions::EventArgs>();
+  arguments->data.Append(extensions::ExtensionTabUtil::GetTabId(contents));
+  arguments->data.Append(std::move(info));
   router->BroadcastEvent(std::make_unique<extensions::Event>(
       histogram_value, event_name, std::move(arguments), profile));
 }
