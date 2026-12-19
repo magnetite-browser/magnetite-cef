@@ -16,6 +16,8 @@
 #   linuxarm64   Linux on arm64, on Linux, in the same tree (same section)
 #   windows64    Windows on x86_64, on Linux, in a tree of its own (README,
 #                "Windows, built on Linux")
+#   windowsarm64 Windows on arm64, on Linux, in the tree of windows64 (same
+#                section)
 #
 # Their stages on other machines:
 #
@@ -31,7 +33,7 @@
 #
 # Settings come from the environment: CEF_VERSION (required), CEF_REVISION,
 # DEPOT_TOOLS_COMMIT, CEF_WORK for the folder to build in
-# (default ~/cef, for CEF_TARGET=windows64 ~/cef-windows64) and
+# (default ~/cef, for both Windows targets ~/cef-windows64) and
 # CEF_FRESH=true to delete that folder first.
 # Written for bash 3.2, the bash of macOS.
 #
@@ -90,6 +92,10 @@ CEF_PATHS=(. ':(exclude)magnetite' ':(exclude).github' ':(exclude).coderabbit.ya
 #   CROSS_OS     GN's target_os for a build for another operating system
 #                (Windows), which needs a tree of its own; empty otherwise.
 OS="$(uname -s)"
+# On Windows this runs under Git Bash, whose uname names its environment, not
+# the system (MINGW64_NT-<version>, and in its build for arm64 another name);
+# Git Bash always has cygpath.
+if [[ "$OS" != Darwin && "$OS" != Linux ]] && command -v cygpath > /dev/null; then OS=Windows; fi
 CEF_TARGET="${CEF_TARGET:-}"
 SYSROOTS="" CROSS_OS=""
 case "$OS-$(uname -m):$CEF_TARGET" in
@@ -113,42 +119,52 @@ case "$OS-$(uname -m):$CEF_TARGET" in
     ARCH=arm64 PLATFORM=linuxarm64 TARGETS="libcef chrome_sandbox" SYSROOTS=x64,arm64
     PLATFORM_GN="use_sysroot=true is_cfi=false use_thin_lto=false chrome_pgo_phase=0"
     ;;
-  # Windows: on Linux the build; under Git Bash on Windows only
-  # win-toolchain and check.
-  Linux-x86_64:windows64 | MINGW*-x86_64:windows64)
+  # Windows: on Linux the build, with Chromium's cross build
+  # (docs/win_cross.md), whose tools for the build machine use the Debian
+  # sysroot, GN's default. Under Git Bash on Windows only win-toolchain and
+  # check (for windowsarm64 on arm64, as whichever architecture Git Bash's
+  # own tools report).
+  Linux-x86_64:windows64 | Windows-x86_64:windows64)
     # The targets of CEF's official builds (automate-git.py).
     ARCH=x64 PLATFORM=windows64 TARGETS="cefclient bootstrap bootstrapc"
-    # Chromium's cross build (docs/win_cross.md). Its tools for the build
-    # machine use the Debian sysroot, GN's default.
     PLATFORM_GN="target_os=win" CROSS_OS=win
-    # CEF's tools take the platform from the machine they run on; with our
-    # changes for this build (the commits "build(windows): …") they
-    # take it from here, and CEF's patcher applies our Chromium patches for
-    # it only when it is set.
-    export MAGNETITE_TARGET_PLATFORM=windows
-    # The Windows SDK that Chromium's build/vs_toolchain.py asks for
-    # (SDK_VERSION) and GitHub's Windows image lacks: Microsoft's installer
-    # for it, as winget's Microsoft.WindowsSDK.10.0.28000 names it.
-    WIN_SDK_VERSION=10.0.28000.0
-    WIN_SDK_URL=https://download.microsoft.com/download/e6cfffdc-0d3e-4c6c-96d7-d491da459a07/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe
-    WIN_SDK_SHA256=e8e264aca8bc34abdf592352bf09f986a85cdb96db0efba405ca9e149181fe61
+    ;;
+  Linux-x86_64:windowsarm64 | Windows-*:windowsarm64)
+    # As CEF's official builds for Windows on arm64 are made
+    # (docs/automated_build_setup.md in CEF): cefsimple, as cefclient is not
+    # built for it, and no ThinLTO or PGO.
+    ARCH=arm64 PLATFORM=windowsarm64 TARGETS="cefsimple bootstrap bootstrapc"
+    PLATFORM_GN="target_os=win use_thin_lto=false chrome_pgo_phase=0" CROSS_OS=win
     ;;
   *)
-    echo "::error::This builds CEF on macOS on Apple silicon or Linux on x86_64 (with CEF_TARGET: for macosx64 on the Mac, linuxarm64 or windows64 on Linux), not $OS $(uname -m) with CEF_TARGET='$CEF_TARGET'." >&2
+    echo "::error::This builds CEF on macOS on Apple silicon or Linux on x86_64 (with CEF_TARGET: for macosx64 on the Mac, linuxarm64, windows64 or windowsarm64 on Linux), not $OS $(uname -m) with CEF_TARGET='$CEF_TARGET'." >&2
     exit 1
     ;;
 esac
+if [[ "$CROSS_OS" == win ]]; then
+  # CEF's tools take the platform from the machine they run on; with our
+  # changes for this build (the commits "build(windows): …") they take it
+  # from here, and CEF's patcher applies our Chromium patches for it only
+  # when it is set.
+  export MAGNETITE_TARGET_PLATFORM=windows
+  # The Windows SDK that Chromium's build/vs_toolchain.py asks for
+  # (SDK_VERSION) and GitHub's Windows image lacks: Microsoft's installer
+  # for it, as winget's Microsoft.WindowsSDK.10.0.28000 names it.
+  WIN_SDK_VERSION=10.0.28000.0
+  WIN_SDK_URL=https://download.microsoft.com/download/e6cfffdc-0d3e-4c6c-96d7-d491da459a07/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe
+  WIN_SDK_SHA256=e8e264aca8bc34abdf592352bf09f986a85cdb96db0efba405ca9e149181fe61
+fi
 
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 # The tree: depot_tools, Chromium with CEF in it, and the build output. It
 # stays between builds, so the next one only does what changed. A build for
 # another architecture of the same system shares it, with a build output of
 # its own (out/Release_GN_<arch>); one for another system needs a checkout of
-# its own.
-WORK="${CEF_WORK:-$HOME/cef${CROSS_OS:+-$CEF_TARGET}}"
+# its own, which both Windows builds share, named after the first of them.
+WORK="${CEF_WORK:-$HOME/cef${CROSS_OS:+-windows64}}"
 # Git Bash gets the runner's folders as Windows paths; tar takes "D:" for a
 # machine's name.
-if [[ "$OS" == MINGW* && -n "${RUNNER_TEMP:-}" ]]; then
+if [[ "$OS" == Windows && -n "${RUNNER_TEMP:-}" ]]; then
   RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
 fi
 # The cross build's Visual Studio and Windows SDK, packaged by win-toolchain:
@@ -814,7 +830,7 @@ local_build() {
 # because the workflow hands it to the Linux job as an artifact, which anyone
 # can download, and Microsoft's files are not ours to give away.
 win_toolchain() {
-  [[ "$OS" == MINGW* ]] || fail "win-toolchain runs on Windows, under Git Bash."
+  [[ "$OS" == Windows ]] || fail "win-toolchain runs on Windows, under Git Bash."
   : "${WIN_TOOLCHAIN_KEY:?WIN_TOOLCHAIN_KEY is required}"
   local vs="$WORK/vs_toolchain.py" kits="/c/Program Files (x86)/Windows Kits/10" sdk wanted zips out
   local vs_path dir extra aside="$WORK/msvc-aside" status=0
@@ -907,11 +923,14 @@ check() {
   case "$PLATFORM" in
     macosx64) lib="$release/Chromium Embedded Framework.framework/Chromium Embedded Framework" ;;
     linuxarm64) lib="$release/libcef.so" ;;
-    windows64) lib="$release/libcef.dll" ;;
+    windows64 | windowsarm64) lib="$release/libcef.dll" ;;
   esac
   name="$(basename "$lib")"
-  # Git Bash's Python is Windows', which takes Windows paths.
-  if [[ "$OS" == MINGW* ]]; then lib="$(cygpath -w "$lib")" python=python; fi
+  # Git Bash's Python is Windows', which takes Windows paths. On arm64 it
+  # must be a Python for arm64: one for x86_64 runs emulated and cannot load
+  # a library for arm64 (the error then names the architecture).
+  if [[ "$OS" == Windows ]]; then lib="$(cygpath -w "$lib")" python=python; fi
+  "$python" -c 'import platform; print("Python for", platform.machine())'
   "$python" -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$lib" ||
     fail "This $PLATFORM machine does not load $name."
   echo "This $PLATFORM machine loads $name."
@@ -958,9 +977,9 @@ publish() {
   # The workflow's release holds every platform: a release cannot take files
   # later.
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    for platform in macosarm64 macosx64 linux64 linuxarm64 windows64; do
+    for platform in macosarm64 macosx64 linux64 linuxarm64 windows64 windowsarm64; do
       [[ -f "$DIST_DIR/$platform/cef_binary_${CEF_VERSION}_${platform}_minimal.tar.bz2" ]] ||
-        fail "No archive for $platform in $DIST_DIR: the release needs all five."
+        fail "No archive for $platform in $DIST_DIR: the release needs all six."
     done
   fi
   for archive in "${ARCHIVES[@]}"; do
@@ -975,7 +994,7 @@ publish() {
     origin="- Built from $GITHUB_SHA with \`magnetite/tools/build-cef.sh local\` on a machine of the Magnetite maintainers, not by the workflow, so it has no attestation. Each SHA-256 is in the file next to its archive."
   fi
   {
-    echo "CEF $CEF_VERSION, the minimal distribution (${platforms#, }; macosarm64 is macOS on Apple silicon, macosx64 macOS on Intel, linux64 Linux on x86_64, linuxarm64 Linux on arm64, windows64 Windows on x86_64), built from source with the H.264, AAC and HEVC decoders that the official builds leave out."
+    echo "CEF $CEF_VERSION, the minimal distribution (${platforms#, }; macosarm64 is macOS on Apple silicon, macosx64 macOS on Intel, linux64 Linux on x86_64, linuxarm64 Linux on arm64, windows64 Windows on x86_64, windowsarm64 Windows on arm64), built from source with the H.264, AAC and HEVC decoders that the official builds leave out."
     echo
     echo "$origin"
     for archive in "${ARCHIVES[@]}"; do

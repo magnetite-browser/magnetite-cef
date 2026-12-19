@@ -2,8 +2,8 @@ name: Build CEF
 run-name: CEF ${{ inputs.cef_version }}
 
 # Builds CEF for macOS on Apple silicon and on Intel, Linux on x86_64 and on
-# arm64, and Windows on x86_64 from source with the H.264, AAC and HEVC
-# decoders the official builds leave out, and publishes the five minimal
+# arm64, and Windows on x86_64 and on arm64 from source with the H.264, AAC
+# and HEVC decoders the official builds leave out, and publishes the six minimal
 # distributions as the release <version> (156.0.26) with their SHA-256s and
 # signed provenance attestations. It builds and releases from the branches
 # magnetite/<CEF branch> only, each for the CEF version it is based on. The
@@ -14,18 +14,20 @@ run-name: CEF ${{ inputs.cef_version }}
 # run only checks out and builds what changed since the last one, and a job
 # that failed carries on where it stopped when it is run again.
 #
-# The other three are cross builds: macOS on Intel on the Mac, Linux on arm64
-# and Windows on the Linux runner (README, "Intel Macs and Linux on arm64",
-# "Windows, built on Linux"). Each archive's library is loaded on GitHub's
-# runner for its platform before the release:
+# The other four are cross builds: macOS on Intel on the Mac, Linux on arm64
+# and both Windows on the Linux runner (README, "Intel Macs and Linux on
+# arm64", "Windows, built on Linux"). Each archive's library is loaded on
+# GitHub's runner for its platform before the release:
 #
-#   build-mac-x64      our Mac            after build-mac, in its tree
-#   check-mac-x64      GitHub's Intel Mac loads the framework
-#   build-linux-arm64  our Linux runner   after build-linux, in its tree
-#   check-linux-arm64  GitHub's arm64     loads libcef.so
-#   toolchain          GitHub's Windows   packages Visual Studio and the Windows SDK
-#   build-windows      our Linux runner   checks out, builds, makes the distribution
-#   check-windows      GitHub's Windows   loads libcef.dll
+#   build-mac-x64        our Mac            after build-mac, in its tree
+#   check-mac-x64        GitHub's Intel Mac loads the framework
+#   build-linux-arm64    our Linux runner   after build-linux, in its tree
+#   check-linux-arm64    GitHub's arm64     loads libcef.so
+#   toolchain            GitHub's Windows   packages Visual Studio and the Windows SDK
+#   build-windows        our Linux runner   checks out, builds, makes the distribution
+#   check-windows        GitHub's Windows   loads libcef.dll
+#   build-windows-arm64  our Linux runner   after build-windows, in its tree
+#   check-windows-arm64  GitHub's Windows on arm64 loads libcef.dll
 
 on:
   workflow_dispatch:
@@ -295,10 +297,40 @@ jobs:
         shell: bash
     steps: *check-steps
 
+  # In the Windows build's tree, with a build output of its own, after it (as
+  # for the Mac). The toolchain is on the runner by then.
+  build-windows-arm64:
+    name: Build for Windows on arm64
+    needs: build-windows
+    # Stated, or a skipped toolchain job would skip this one too.
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 720
+    permissions:
+      contents: read
+    env:
+      CEF_TARGET: windowsarm64
+    steps: *build-steps
+
+  check-windows-arm64:
+    name: Load it on Windows on arm64
+    needs: build-windows-arm64
+    if: ${{ !cancelled() && needs.build-windows-arm64.result == 'success' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CEF_TARGET: windowsarm64
+    defaults:
+      run:
+        shell: bash
+    steps: *check-steps
+
   publish:
     name: Publish the release
     # Every platform, or no release: a release cannot take files later.
-    needs: [build-mac, build-linux, check-mac-x64, check-linux-arm64, check-windows]
+    needs: [build-mac, build-linux, check-mac-x64, check-linux-arm64, check-windows, check-windows-arm64]
     # Stated, or a skipped toolchain job would skip this one too.
     if: >-
       ${{ !cancelled() && startsWith(github.ref, 'refs/heads/magnetite/')
@@ -306,7 +338,8 @@ jobs:
       && needs.build-linux.result == 'success'
       && needs.check-mac-x64.result == 'success'
       && needs.check-linux-arm64.result == 'success'
-      && needs.check-windows.result == 'success' }}
+      && needs.check-windows.result == 'success'
+      && needs.check-windows-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write # the release

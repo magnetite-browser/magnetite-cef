@@ -32,7 +32,8 @@ this branch, one per change.
 - Two of our Chromium patches do not change lines within three lines of each
   other. CEF's patcher finds a patch that is in already by applying it in
   reverse with the lines around it, and a second platform that builds in the
-  same tree (macOS on Intel, Linux on arm64) runs the patcher once more.
+  same tree (macOS on Intel, Linux on arm64, Windows on arm64) runs the
+  patcher once more.
 - Each change that Magnetite can ask about has a file
   `magnetite/patches/<name>.md`: what it does, for which platforms, how it
   was tried. Every archive lists these in `Release/magnetite-patches.txt`,
@@ -94,6 +95,8 @@ the same version gets a revision, `156.0.15-2`), with:
   arm64;
 - `cef_binary_<version>_windows64_minimal.tar.bz2`: the same for Windows on
   x86_64, with one difference ("Windows, built on Linux");
+- `cef_binary_<version>_windowsarm64_minimal.tar.bz2`: the same for Windows
+  on arm64, with the same difference;
 - each one's SHA-256 (`.sha256`);
 - provenance attestations signed by GitHub, when the workflow built them.
 
@@ -157,10 +160,11 @@ on. The release notes say which Chromium version CEF was made for.
 The run then waits for approval: its jobs start once a reviewer of the
 environment `build` (Settings → Environments) approved it on the run's page.
 
-It builds the five platforms, each in one job on a machine of our own
+It builds the six platforms, each in one job on a machine of our own
 (below; macOS on Intel on the Mac after macOS on Apple silicon, Linux on
-arm64 on the Linux machine after Linux on x86_64, and Windows there after or
-before them), and publishes one release once all are done. A failed
+arm64 on the Linux machine after Linux on x86_64, and Windows on x86_64 there
+after or before them, followed by Windows on arm64), and publishes one
+release once all are done. A failed
 platform holds the release back. A platform's tree (Chromium with its git
 history, CEF, the build output) stays on its machine, so a run does only
 what changed since the last one:
@@ -240,8 +244,8 @@ Before building, it checks that GN resolved the codec args as intended.
 The same build without the workflow, for the machine it runs on: a Mac with
 Apple silicon or Linux on x86_64. On a MacBook Pro with an M4 Pro (14 cores)
 a build of everything took 87 minutes. With `CEF_TARGET` it builds for
-another platform instead: `macosx64` on the Mac, `linuxarm64` or `windows64`
-on Linux (the sections below).
+another platform instead: `macosx64` on the Mac, `linuxarm64`, `windows64` or
+`windowsarm64` on Linux (the sections below).
 
 It needs about 200 GB of free disk, `git`, `curl` and `python3`, and, to
 publish, `gh` signed in with write access to this repository. On a Mac,
@@ -265,7 +269,7 @@ magnetite/tools/build-cef.sh publish-local      # create the release
   needs a revision (`export CEF_REVISION=2`), as with the workflow. It
   releases every archive of this CEF version in `CEF_WORK/cef-distrib`, each
   built with the changes this commit has, or it stops. That is what this
-  machine built, not all five platforms, and a release cannot take files
+  machine built, not all six platforms, and a release cannot take files
   later: prefer the workflow, which releases all of them or none.
 
 Build releases only on a machine you would trust with Magnetite's signing
@@ -273,9 +277,9 @@ key: what it builds ends up in every Magnetite release.
 
 ## Windows, built on Linux
 
-The workflow builds CEF for Windows on x86_64 on our Linux runner, with
-Chromium's cross build (`docs/win_cross.md` in Chromium). CEF itself supports
-building for Windows on Windows only.
+The workflow builds CEF for Windows on x86_64 and on arm64 on our Linux
+runner, with Chromium's cross build (`docs/win_cross.md` in Chromium). CEF
+itself supports building for Windows on Windows only.
 
 What takes long runs on our runner, what is quick and needs Windows on
 GitHub's:
@@ -293,6 +297,17 @@ GitHub's:
 3. **check-windows**, on GitHub's Windows runner: loads the distribution's
    `libcef.dll` (`magnetite/tools/build-cef.sh check`); without that there is no
    release. Whether CEF works, only Magnetite shows.
+4. **build-windows-arm64**, on our Linux runner after build-windows: builds
+   for arm64 in the same tree, with a build output of its own
+   (`out/Release_GN_arm64`), as the other platforms of another architecture
+   do (below). As CEF's official builds for Windows on arm64 are made
+   (`docs/automated_build_setup.md` in CEF): `cefsimple` instead of
+   `cefclient`, without ThinLTO and PGO. The package of Visual Studio has the
+   compilers and libraries for arm64 already, as `package_from_installed.py`
+   takes them unless told otherwise.
+5. **check-windows-arm64**, on GitHub's Windows runner for arm64
+   (`windows-11-arm`): as check-windows. Its Python is one for arm64; one for
+   x86_64 would run emulated and could not load the library.
 
 It needs:
 
@@ -333,7 +348,8 @@ Known or open:
   Enterprise to a machine of ours is not checked.
 - By hand, on the Linux machine, with a package from `win-toolchain` in
   `~/cef-windows64-toolchain/<toolchain hash>/`:
-  `CEF_TARGET=windows64 magnetite/tools/build-cef.sh local`.
+  `CEF_TARGET=windows64 magnetite/tools/build-cef.sh local`, and then
+  `CEF_TARGET=windowsarm64` the same way.
 
 ## Intel Macs and Linux on arm64
 
