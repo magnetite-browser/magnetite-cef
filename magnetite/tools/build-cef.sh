@@ -746,10 +746,17 @@ local_build() {
       fail "libfuse.so.2 is missing (FUSE 2's library: the package libfuse2t64 or libfuse2 on Debian and Ubuntu, fuse-libs on Fedora, fuse2 on Arch)."
   fi
   if [[ "$OS" == Darwin ]]; then
-    # ANGLE compiles its Metal shaders with it; from Xcode 27 on it is a
-    # download of its own, and the build fails hours in without it.
-    xcrun -f metal > /dev/null 2>&1 ||
-      fail "Xcode's Metal toolchain is missing. Get it with: xcodebuild -downloadComponent MetalToolchain"
+    # ANGLE compiles its Metal shaders with it; from Xcode 26 on it is a
+    # download of its own, and the build fails hours in without it. Run, not
+    # looked up: Xcode has a `metal` without it too, which only says so. And
+    # xcrun's cache, which outlives installing the toolchain, emptied first,
+    # so neither this nor the build runs that `metal` from it. Whatever
+    # stops that (a licence not accepted yet) stops `metal` too, which says
+    # why below.
+    local metal
+    xcrun --kill-cache > /dev/null 2>&1 || true
+    metal="$(xcrun metal --version 2>&1)" ||
+      fail "Xcode's metal does not run: ${metal//$'\n'/ }. If the Metal toolchain is missing: xcodebuild -downloadComponent MetalToolchain"
   else
     # Chromium's pkg-config wrapper runs the host's on the sysroot.
     command -v pkg-config > /dev/null || fail "pkg-config is missing (the package pkgconf or pkg-config)."

@@ -249,7 +249,7 @@ another platform instead: `macosx64` on the Mac, `linuxarm64`, `windows64` or
 
 It needs about 200 GB of free disk, `git`, `curl` and `python3`, and, to
 publish, `gh` signed in with write access to this repository. On a Mac,
-Xcode with its Metal toolchain (from Xcode 27 a download of its own:
+Xcode with its Metal toolchain (from Xcode 26 a download of its own:
 `xcodebuild -downloadComponent MetalToolchain`); on Linux, `pkg-config`.
 
 ```sh
