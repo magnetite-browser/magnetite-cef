@@ -99,10 +99,15 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057417d1bb9 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788518362fa 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
-@@ -7,6 +7,7 @@
+@@ -4,9 +4,12 @@
+ 
+ #include "chrome/browser/ui/views/extensions/extension_popup.h"
+ 
++#include <algorithm>
++
  #include "base/check.h"
  #include "base/functional/bind.h"
  #include "base/memory/raw_ptr.h"
@@ -110,7 +115,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
  #include "base/task/single_thread_task_runner.h"
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/extensions/extension_view_host.h"
-@@ -17,8 +18,11 @@
+@@ -17,8 +20,11 @@
  #include "components/web_modal/web_modal_utils.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/web_contents.h"
@@ -122,7 +127,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
  #include "ui/gfx/geometry/insets.h"
  #include "ui/gfx/geometry/rounded_corners_f.h"
  #include "ui/views/border.h"
-@@ -27,6 +31,7 @@
+@@ -27,6 +33,7 @@
  #include "ui/views/controls/native/native_view_host.h"
  #include "ui/views/layout/fill_layout.h"
  #include "ui/views/style/platform_style.h"
@@ -130,7 +135,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
  #include "ui/views/widget/widget.h"
  #include "ui/views/window/dialog_client_view.h"
  
-@@ -55,6 +60,12 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+@@ -55,6 +62,12 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
@@ -143,7 +148,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -117,17 +128,42 @@ void ExtensionPopup::AddedToWidget() {
+@@ -117,17 +130,54 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
@@ -174,22 +179,34 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
 +    return bounds;
 +  }
 +  // Magnetite: a floating popup that was placed or moved stays at its place
-+  // on its page's window, whatever size it takes, as far as its display
-+  // lets it: a cascade or a moved page cannot put it off screen.
++  // on its page's window, whatever size it takes, inside that window and
++  // its display as far as its size lets it: a cascade, a moved page or a
++  // smaller one (a split, a peek) cannot put it off screen or over the
++  // window's buttons.
 +  if (offset_ && anchor_widget()) {
 +    bounds.set_origin(anchor_widget()->GetWindowBoundsInScreen().origin() +
 +                      *offset_);
-+    bounds.AdjustToFit(
-+        display::Screen::Get()->GetDisplayMatching(bounds).work_area());
++    bounds = FitFloatingPopup(bounds);
 +  }
 +  placed_at_ = bounds.origin();
++  return bounds;
++}
++
++gfx::Rect ExtensionPopup::FitFloatingPopup(gfx::Rect bounds) const {
++  const gfx::Rect page = anchor_widget()->GetWindowBoundsInScreen();
++  bounds.set_x(
++      std::max(page.x(), std::min(bounds.x(), page.right() - bounds.width())));
++  bounds.set_y(std::max(page.y(),
++                        std::min(bounds.y(), page.bottom() - bounds.height())));
++  bounds.AdjustToFit(
++      display::Screen::Get()->GetDisplayMatching(bounds).work_area());
 +  return bounds;
 +}
 +
  void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
-@@ -171,10 +207,50 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +221,72 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -204,7 +221,16 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
 +void ExtensionPopup::OnWidgetBoundsChanged(views::Widget* widget,
 +                                           const gfx::Rect& new_bounds) {
 +  // Magnetite: a floating popup found elsewhere than it was put was moved,
-+  // by the user or with its page's window, and keeps that place.
++  // by the user or with its page's window, and keeps that place. On Windows
++  // only while the user moves it by its title row: there a hidden popup is
++  // found 3 points above the place it was given (its hide animation's
++  // offset), which would add up each time it is placed while hidden, and it
++  // does not move with its page's window by itself.
++#if BUILDFLAG(IS_WIN)
++  if (!user_moving_) {
++    return;
++  }
++#endif
 +  if (!floating_ || widget != GetWidget() || !anchor_widget()) {
 +    return;
 +  }
@@ -214,6 +240,19 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
 +    placed_at_ = origin;
 +  }
 +}
++
++#if BUILDFLAG(IS_WIN)
++void ExtensionPopup::OnWindowBeginUserBoundsChange() {
++  BubbleDialogDelegateView::OnWindowBeginUserBoundsChange();
++  // Magnetite: the system's move loop (`OnWidgetBoundsChanged`).
++  user_moving_ = true;
++}
++
++void ExtensionPopup::OnWindowEndUserBoundsChange() {
++  BubbleDialogDelegateView::OnWindowEndUserBoundsChange();
++  user_moving_ = false;
++}
++#endif
 +
 +void ExtensionPopup::OnWidgetVisibilityChanged(views::Widget* widget,
 +                                               bool visible) {
@@ -240,7 +279,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +339,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +375,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -248,7 +287,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +375,15 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +411,15 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -264,7 +303,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +421,11 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +457,11 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -276,7 +315,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +506,34 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +542,44 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -286,36 +325,46 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..8eb1f983ee4b7807e4e3128c82087057
 +    return;
 +  }
 +  constexpr int kStep = 24;
-+  gfx::Point origin = BubbleDialogDelegateView::GetBubbleBounds().origin();
-+  // A step for each floating popup of the page that stands there already.
++  // A step for each floating popup of the page already at the place it was
++  // given, from the place this one fits to, until a step no longer moves it
++  // (an edge of the page's window).
 +  const views::Widget::Widgets others =
 +      views::Widget::GetAllOwnedWidgets(page->GetNativeView());
-+  for (bool stepped = true; stepped;) {
-+    stepped = false;
++  const auto taken = [&](const gfx::Point& place) {
 +    for (views::Widget* other : others) {
 +      ExtensionPopup* popup =
 +          other != GetWidget() && other->IsVisible() && other->widget_delegate()
 +              ? views::AsViewClass<ExtensionPopup>(
 +                    other->widget_delegate()->GetContentsView())
 +              : nullptr;
-+      if (popup && popup->floating_ &&
-+          other->GetWindowBoundsInScreen().origin() == origin) {
-+        origin.Offset(kStep, kStep);
-+        stepped = true;
++      if (popup && popup->floating_ && popup->placed_at_ == place) {
++        return true;
 +      }
 +    }
++    return false;
++  };
++  gfx::Rect bounds =
++      FitFloatingPopup(BubbleDialogDelegateView::GetBubbleBounds());
++  gfx::Point place = bounds.origin();
++  while (taken(place)) {
++    bounds.Offset(kStep, kStep);
++    const gfx::Point next = FitFloatingPopup(bounds).origin();
++    if (next == place) {
++      break;
++    }
++    place = next;
 +  }
-+  offset_ = origin - page->GetWindowBoundsInScreen().origin();
++  offset_ = place - page->GetWindowBoundsInScreen().origin();
 +  SizeToContents();
 +}
 +
  BEGIN_METADATA(ExtensionPopup)
  END_METADATA
 diff --git chrome/browser/ui/views/extensions/extension_popup.h chrome/browser/ui/views/extensions/extension_popup.h
-index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083a36ee39d 100644
+index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac6399f6bf55d 100644
 --- chrome/browser/ui/views/extensions/extension_popup.h
 +++ chrome/browser/ui/views/extensions/extension_popup.h
-@@ -5,6 +5,8 @@
+@@ -5,9 +5,12 @@
  #ifndef CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_POPUP_H_
  #define CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_POPUP_H_
  
@@ -324,16 +373,21 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083
  #include "base/functional/callback.h"
  #include "base/memory/raw_ptr.h"
  #include "base/scoped_observation.h"
-@@ -19,6 +21,8 @@
++#include "build/build_config.h"
+ #include "chrome/browser/ui/extensions/extension_popup_types.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+@@ -19,6 +22,9 @@
  #include "extensions/browser/extension_registry.h"
  #include "extensions/browser/extension_registry_observer.h"
  #include "ui/base/metadata/metadata_header_macros.h"
 +#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
 +#include "ui/gfx/geometry/vector2d.h"
  #include "ui/views/bubble/bubble_dialog_delegate_view.h"
  #include "ui/views/widget/widget_observer.h"
  
-@@ -67,6 +71,13 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -67,6 +73,13 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
                          PopupShowAction show_action,
                          ShowPopupCallback callback);
  
@@ -347,11 +401,17 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083
    ExtensionPopup(const ExtensionPopup&) = delete;
    ExtensionPopup& operator=(const ExtensionPopup&) = delete;
    ~ExtensionPopup() override;
-@@ -78,11 +89,15 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -78,11 +91,21 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
        const views::SizeBounds& available_size) const override;
    void AddedToWidget() override;
    views::View* GetInitiallyFocusedView() override;
 +  gfx::Rect GetBubbleBounds() override;
++
++#if BUILDFLAG(IS_WIN)
++  // views::WidgetDelegate:
++  void OnWindowBeginUserBoundsChange() override;
++  void OnWindowEndUserBoundsChange() override;
++#endif
  
    // views::WidgetObserver:
    void OnWidgetDestroying(views::Widget* widget) override;
@@ -363,7 +423,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083
  
    // ExtensionViewViews::Container:
    gfx::Size GetMinBounds() override;
-@@ -137,6 +152,31 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -137,6 +160,41 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
    // Handles a signal from the extension host to close.
    void HandleCloseExtensionHost(extensions::ExtensionHost* host);
  
@@ -371,6 +431,10 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083
 +  // it, a step down and to the right of each floating popup of the same
 +  // page already there.
 +  void PlaceFloatingPopup();
++
++  // Magnetite: `bounds` moved inside the page's window and its display, as
++  // far as its size lets it.
++  gfx::Rect FitFloatingPopup(gfx::Rect bounds) const;
 +
 +  // Magnetite: whether this popup floats (`FloatsAt`).
 +  const bool floating_;
@@ -391,6 +455,12 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..d3740dd0b51023592b960428c6f34083
 +
 +  // Magnetite: a floating popup hidden because its page was.
 +  bool hidden_with_page_ = false;
++
++#if BUILDFLAG(IS_WIN)
++  // Magnetite: the user moves the popup by its title row now: the system's
++  // move loop runs.
++  bool user_moving_ = false;
++#endif
 +
    raw_ptr<BrowserWindowInterface> browser_;
  
