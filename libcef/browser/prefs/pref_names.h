@@ -20,6 +20,13 @@ inline constexpr char kEnableStorageNotificationService[] =
 inline constexpr char kMagnetiteFingerprintProtection[] =
     "magnetite.fingerprint_protection";
 
+// Magnetite: whether the floating popups of extensions in this profile open
+// at the upper right corner of their page's window instead of its upper left
+// one: the side of the client's own controls (extension_popup.cc). Read
+// when a popup opens. Left unless set.
+inline constexpr char kMagnetiteExtensionPopupsAtRight[] =
+    "magnetite.extension_popups_at_right";
+
 }  // namespace cef::prefs
 
 #endif  // CEF_LIBCEF_BROWSER_PREFS_PREF_NAMES_H_

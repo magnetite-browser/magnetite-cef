@@ -53,6 +53,8 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
 
   registry->RegisterBooleanPref(cef::prefs::kMagnetiteFingerprintProtection,
                                 false);
+  registry->RegisterBooleanPref(cef::prefs::kMagnetiteExtensionPopupsAtRight,
+                                false);
 
   pref_registrar::RegisterCustomPrefs(CEF_PREFERENCES_TYPE_REQUEST_CONTEXT,
                                       registry);
