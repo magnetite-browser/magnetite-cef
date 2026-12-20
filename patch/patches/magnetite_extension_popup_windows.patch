@@ -99,23 +99,26 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788518362fa 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..10192ac7bf5513283141c1eaad8c74093a58ec7c 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
-@@ -4,9 +4,12 @@
+@@ -4,9 +4,15 @@
  
  #include "chrome/browser/ui/views/extensions/extension_popup.h"
  
 +#include <algorithm>
++#include <vector>
 +
  #include "base/check.h"
  #include "base/functional/bind.h"
  #include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
 +#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
  #include "base/task/single_thread_task_runner.h"
  #include "chrome/browser/devtools/devtools_window.h"
  #include "chrome/browser/extensions/extension_view_host.h"
-@@ -17,8 +20,11 @@
+@@ -17,8 +23,11 @@
  #include "components/web_modal/web_modal_utils.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/web_contents.h"
@@ -127,18 +130,71 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
  #include "ui/gfx/geometry/insets.h"
  #include "ui/gfx/geometry/rounded_corners_f.h"
  #include "ui/views/border.h"
-@@ -27,6 +33,7 @@
- #include "ui/views/controls/native/native_view_host.h"
- #include "ui/views/layout/fill_layout.h"
- #include "ui/views/style/platform_style.h"
-+#include "ui/views/view_utils.h"
- #include "ui/views/widget/widget.h"
- #include "ui/views/window/dialog_client_view.h"
+@@ -41,6 +50,7 @@
  
-@@ -55,6 +62,12 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+ #if BUILDFLAG(IS_MAC)
+ #include "base/message_loop/message_pump_apple.h"
++#include "ui/views/focus/native_view_focus_manager.h"
+ #endif
+ 
+ constexpr gfx::Size ExtensionPopup::kMinSize;
+@@ -55,6 +65,65 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
++namespace {
++
++// Magnetite: the floating popups that are open, to place a new one beside
++// them.
++std::vector<ExtensionPopup*>& FloatingPopups() {
++  static base::NoDestructor<std::vector<ExtensionPopup*>> popups;
++  return *popups;
++}
++
++// Magnetite: whether a floating popup's title row shows only while the
++// pointer is over it. That needs the pointer's and the windows' places on
++// screen, which Wayland does not tell: there the title row always shows.
++bool TitleRowFollowsPointer() {
++#if BUILDFLAG(IS_OZONE)
++  return ui::OzonePlatform::GetInstance()
++      ->GetPlatformProperties()
++      .supports_global_screen_coordinates;
++#else
++  return true;
++#endif
++}
++
++#if BUILDFLAG(IS_MAC)
++// Magnetite: a window of the application took the keyboard, so it may have
++// come to the front over floating popups (`KeepFloatingPopupsInFront`).
++class FloatingPopupsKeeper : public views::NativeViewFocusChangeListener {
++ public:
++  FloatingPopupsKeeper() {
++    views::NativeViewFocusManager::GetInstance()->AddFocusChangeListener(this);
++  }
++
++  void OnNativeFocusChanged(gfx::NativeView focused_now) override {
++    // Once the window is in front.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&ExtensionPopup::KeepFloatingPopupsInFront));
++  }
++};
++#endif
++
++// Magnetite: whether the pointer at `point` (on screen) is over `widget`,
++// with no other window of the application in front of it there.
++bool PointerOver(views::Widget* widget, const gfx::Point& point) {
++  if (!widget->GetWindowBoundsInScreen().Contains(point)) {
++    return false;
++  }
++  // A floating popup is a top-level window on every platform
++  // (`OnBeforeBubbleWidgetInit` for Linux).
++  return display::Screen::Get()->GetLocalProcessWindowAtPoint(point, {}) ==
++         widget->GetNativeWindow();
++}
++
++}  // namespace
++
 +// static
 +bool ExtensionPopup::FloatsAt(views::BubbleAnchor anchor) {
 +  const views::View* view = anchor.GetIfView();
@@ -148,48 +204,84 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -117,17 +130,54 @@ void ExtensionPopup::AddedToWidget() {
+@@ -73,6 +142,14 @@ void ExtensionPopup::ShowPopup(
+            views::BubbleFrameView::PreferredArrowAdjustment::kMirror,
+            base::NotFatalUntil::M162);
+ 
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: a floating popup has no parent window on macOS, so it would
++  // open outside a page shown in full screen: it may join that page's Space.
++  if (popup->floating_) {
++    popup->GetWidget()->SetCanAppearInExistingFullscreenSpaces(true);
++  }
++#endif
++
+ #if defined(USE_AURA)
+   gfx::NativeView native_view = popup->GetWidget()->GetNativeView();
+   wm::SetWindowVisibilityAnimationType(
+@@ -91,6 +168,8 @@ ExtensionPopup::~ExtensionPopup() {
+   if (g_last_popup_for_testing == this) {
+     g_last_popup_for_testing = nullptr;
+   }
++
++  std::erase(FloatingPopups(), this);
+ }
+ 
+ gfx::Size ExtensionPopup::CalculatePreferredSize(
+@@ -117,6 +196,17 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
-+  // Magnetite: below a floating popup's title row, only the page's lower
-+  // corners are round.
-+  gfx::RoundedCornersF contents_radii = radii;
-+  if (floating_) {
-+    contents_radii.set_upper_left(0);
-+    contents_radii.set_upper_right(0);
++  UpdateContentsCorners();
++}
++
++void ExtensionPopup::UpdateContentsCorners() {
++  // Magnetite: below a floating popup's title row, while it shows, only the
++  // page's lower corners are round.
++  gfx::RoundedCornersF radii = GetBubbleFrameView()->GetRoundedCorners();
++  if (floating_ && ShouldShowWindowTitle()) {
++    radii.set_upper_left(0);
++    radii.set_upper_right(0);
 +  }
    const bool contents_has_rounded_corners =
--      extension_view_->holder()->SetNativeViewCornerRadii(radii);
-+      extension_view_->holder()->SetNativeViewCornerRadii(contents_radii);
+       extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
--      contents_has_rounded_corners ? 0 : radii.upper_left(), 0,
--      contents_has_rounded_corners ? 0 : radii.lower_left(), 0)));
-+      contents_has_rounded_corners ? 0 : contents_radii.upper_left(), 0,
-+      contents_has_rounded_corners ? 0 : contents_radii.lower_left(), 0)));
- }
- 
- views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +218,55 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
++#if BUILDFLAG(IS_OZONE)
++void ExtensionPopup::OnBeforeBubbleWidgetInit(views::Widget::InitParams* params,
++                                              views::Widget* widget) const {
++  BubbleDialogDelegateView::OnBeforeBubbleWidgetInit(params, widget);
++  // Magnetite: a floating popup is a window of its own, as on the other
++  // platforms. X11 would make it a window inside its page's window, cut off
++  // at that window's edges, which the popup may leave.
++  if (floating_) {
++    params->use_accelerated_widget_override = true;
++  }
++}
++#endif
++
 +gfx::Rect ExtensionPopup::GetBubbleBounds() {
 +  gfx::Rect bounds = BubbleDialogDelegateView::GetBubbleBounds();
 +  if (!floating_) {
 +    return bounds;
 +  }
-+  // Magnetite: a floating popup that was placed or moved stays at its place
-+  // on its page's window, whatever size it takes, inside that window and
-+  // its display as far as its size lets it: a cascade, a moved page or a
-+  // smaller one (a split, a peek) cannot put it off screen or over the
-+  // window's buttons.
-+  if (offset_ && anchor_widget()) {
-+    bounds.set_origin(anchor_widget()->GetWindowBoundsInScreen().origin() +
-+                      *offset_);
-+    bounds = FitFloatingPopup(bounds);
++  // Magnetite: a floating popup that was placed or moved keeps its page's
++  // place on screen, whatever size it takes and whether its title row shows
++  // above it or not, moved only to stay on its display.
++  if (place_) {
++    bounds.set_origin(*place_ - ContentsOffset());
++    bounds.AdjustToFit(
++        display::Screen::Get()->GetDisplayMatching(bounds).work_area());
 +  }
 +  placed_at_ = bounds.origin();
 +  return bounds;
++}
++
++gfx::Vector2d ExtensionPopup::ContentsOffset() const {
++  return GetBubbleFrameView()->GetBoundsForClientView().OffsetFromOrigin();
 +}
 +
 +gfx::Rect ExtensionPopup::FitFloatingPopup(gfx::Rect bounds) const {
@@ -204,9 +296,24 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
 +}
 +
  void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
++  // Magnetite: a popup without a parent window (a floating one on macOS) is
++  // not closed with its page's window by the system: it closes here.
++  const bool close_with_page = widget != GetWidget() && !has_parent();
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
-@@ -171,10 +221,72 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+   extension_registry_observation_.Reset();
+@@ -136,6 +274,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+   extension_view_ = nullptr;
+   host_.reset();
+   browser_ = nullptr;
++  pointer_timer_.Stop();
++  if (close_with_page) {
++    CloseDeferredIfNecessary();
++  }
+ }
+ 
+ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +313,68 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -220,23 +327,22 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
  
 +void ExtensionPopup::OnWidgetBoundsChanged(views::Widget* widget,
 +                                           const gfx::Rect& new_bounds) {
-+  // Magnetite: a floating popup found elsewhere than it was put was moved,
-+  // by the user or with its page's window, and keeps that place. On Windows
-+  // only while the user moves it by its title row: there a hidden popup is
-+  // found 3 points above the place it was given (its hide animation's
-+  // offset), which would add up each time it is placed while hidden, and it
-+  // does not move with its page's window by itself.
++  // Magnetite: a floating popup found elsewhere than it was put was moved by
++  // the user, and keeps that place. On Windows only while the user moves it
++  // by its title row: there a hidden popup is found 3 points above the place
++  // it was given (its hide animation's offset), which would add up each time
++  // it is placed while hidden.
 +#if BUILDFLAG(IS_WIN)
 +  if (!user_moving_) {
 +    return;
 +  }
 +#endif
-+  if (!floating_ || widget != GetWidget() || !anchor_widget()) {
++  if (!floating_ || widget != GetWidget()) {
 +    return;
 +  }
 +  const gfx::Point origin = GetWidget()->GetWindowBoundsInScreen().origin();
 +  if (placed_at_ && origin != *placed_at_) {
-+    offset_ = origin - anchor_widget()->GetWindowBoundsInScreen().origin();
++    place_ = origin + ContentsOffset();
 +    placed_at_ = origin;
 +  }
 +}
@@ -258,28 +364,25 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
 +                                               bool visible) {
 +  // Magnetite: a floating popup hides with its page, when another tab or
 +  // space comes to the front, and is frozen meanwhile, so that it acts on
-+  // no other page. It comes back as it was with its page.
++  // no other page. It comes back with its page, where it was.
 +  if (!floating_ || widget == GetWidget() || !host_) {
 +    return;
 +  }
-+  content::WebContents* contents = host_->host_contents();
 +  if (!visible && shown_ && !hidden_with_page_) {
-+    hidden_with_page_ = true;
-+    GetWidget()->Hide();
-+    contents->WasHidden();
-+    contents->SetPageFrozen(true);
++    HideWithPage();
 +  } else if (visible && hidden_with_page_) {
-+    hidden_with_page_ = false;
-+    contents->SetPageFrozen(false);
-+    GetWidget()->ShowInactive();
-+    contents->WasShown();
++    // After the task that shows the page's window: Magnetite raises that
++    // window right after showing it, and the popup comes back in front.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&ExtensionPopup::ShowWithPage,
++                                  weak_ptr_factory_.GetWeakPtr()));
 +  }
 +}
 +
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +375,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +463,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -287,84 +390,173 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..aab218793a196eff0854166ded8d3788
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +411,15 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +499,24 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
-+  // Magnetite: a floating popup is a small window of its own, named after
-+  // its extension, with a close button, and moved by its title row.
++  // Magnetite: a floating popup is a small window of its own, with a title
++  // row above its page while the pointer is over it: its extension's name, a
++  // close button, and a place to move it by. On macOS it has no parent
++  // window: a child window moves with its parent, stays on its parent's
++  // display and keeps its order among the parent's other child windows.
 +  if (floating_) {
 +    SetTitle(base::UTF8ToUTF16(host_->extension()->name()));
-+    SetShowTitle(true);
-+    SetShowCloseButton(true);
-+    set_draggable(true);
++    const bool title_row = !TitleRowFollowsPointer();
++    SetShowTitle(title_row);
++    SetShowCloseButton(title_row);
++    set_draggable(title_row);
++#if BUILDFLAG(IS_MAC)
++    set_has_parent(false);
++    static base::NoDestructor<FloatingPopupsKeeper> keeper;
++#endif
++    FloatingPopups().push_back(this);
 +  }
 +
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +457,11 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +554,22 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
+-  GetWidget()->Show();
++  shown_ = true;
 +  if (floating_) {
 +    PlaceFloatingPopup();
++    if (TitleRowFollowsPointer()) {
++      pointer_timer_.Start(FROM_HERE, base::Milliseconds(100), this,
++                           &ExtensionPopup::FollowPointer);
++    }
 +  }
-   GetWidget()->Show();
-+  shown_ = true;
++  // Magnetite: a floating popup whose page was hidden while it loaded comes
++  // with its page (`OnWidgetVisibilityChanged`).
++  views::Widget* page = anchor_widget_observation_.GetSource();
++  if (floating_ && page && !page->IsVisible()) {
++    HideWithPage();
++  } else {
++    GetWidget()->Show();
++  }
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +542,44 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +650,112 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
 +void ExtensionPopup::PlaceFloatingPopup() {
-+  views::Widget* page = anchor_widget();
-+  if (!page) {
++  if (!anchor_widget()) {
 +    return;
 +  }
 +  constexpr int kStep = 24;
-+  // A step for each floating popup of the page already at the place it was
-+  // given, from the place this one fits to, until a step no longer moves it
-+  // (an edge of the page's window).
-+  const views::Widget::Widgets others =
-+      views::Widget::GetAllOwnedWidgets(page->GetNativeView());
-+  const auto taken = [&](const gfx::Point& place) {
-+    for (views::Widget* other : others) {
-+      ExtensionPopup* popup =
-+          other != GetWidget() && other->IsVisible() && other->widget_delegate()
-+              ? views::AsViewClass<ExtensionPopup>(
-+                    other->widget_delegate()->GetContentsView())
-+              : nullptr;
-+      if (popup && popup->floating_ && popup->placed_at_ == place) {
-+        return true;
-+      }
-+    }
-+    return false;
++  // A step down and to the right for each floating popup already at the
++  // place this one would take, from where the anchor puts it inside its
++  // page's window, until a step no longer moves it (an edge of that window
++  // or of its display).
++  const gfx::Vector2d contents = ContentsOffset();
++  const auto taken = [&](const gfx::Rect& at) {
++    return std::ranges::any_of(FloatingPopups(), [&](ExtensionPopup* other) {
++      return other != this && other->GetWidget() &&
++             other->GetWidget()->IsVisible() &&
++             other->place_ == at.origin() + contents;
++    });
 +  };
 +  gfx::Rect bounds =
 +      FitFloatingPopup(BubbleDialogDelegateView::GetBubbleBounds());
-+  gfx::Point place = bounds.origin();
-+  while (taken(place)) {
-+    bounds.Offset(kStep, kStep);
-+    const gfx::Point next = FitFloatingPopup(bounds).origin();
-+    if (next == place) {
++  while (taken(bounds)) {
++    const gfx::Rect next =
++        FitFloatingPopup(bounds + gfx::Vector2d(kStep, kStep));
++    if (next.origin() == bounds.origin()) {
 +      break;
 +    }
-+    place = next;
++    bounds = next;
 +  }
-+  offset_ = place - page->GetWindowBoundsInScreen().origin();
++  place_ = bounds.origin() + contents;
++  SizeToContents();
++}
++
++void ExtensionPopup::HideWithPage() {
++  hidden_with_page_ = true;
++  content::WebContents* contents = host_->host_contents();
++  contents->WasHidden();
++  contents->SetPageFrozen(true);
++  GetWidget()->Hide();
++}
++
++void ExtensionPopup::ShowWithPage() {
++  // The page's widget, also once the anchor view is gone.
++  views::Widget* page = anchor_widget_observation_.GetSource();
++  // Back already, or the page was hidden again meanwhile.
++  if (!hidden_with_page_ || !host_ || !page || !page->IsVisible()) {
++    return;
++  }
++  hidden_with_page_ = false;
++  content::WebContents* contents = host_->host_contents();
++  contents->SetPageFrozen(false);
++  GetWidget()->ShowInactive();
++#if BUILDFLAG(IS_MAC)
++  // A window without a parent shown inactive goes behind the main window.
++  GetWidget()->StackAtTop();
++#endif
++  contents->WasShown();
++}
++
++#if BUILDFLAG(IS_MAC)
++// static
++void ExtensionPopup::KeepFloatingPopupsInFront() {
++  const auto page_of = [](ExtensionPopup* popup) {
++    return popup->anchor_widget_observation_.GetSource();
++  };
++  std::vector<ExtensionPopup*> behind;
++  for (ExtensionPopup* popup : FloatingPopups()) {
++    views::Widget* widget = popup->GetWidget();
++    views::Widget* page = page_of(popup);
++    if (widget && widget->IsVisible() && page && page->IsVisible() &&
++        page->IsStackedAbove(widget->GetNativeView())) {
++      behind.push_back(popup);
++    }
++  }
++  // Front to back, each right above its page: the front one ends up in
++  // front again.
++  std::ranges::sort(behind, [](ExtensionPopup* a, ExtensionPopup* b) {
++    return a->GetWidget()->IsStackedAbove(b->GetWidget()->GetNativeView());
++  });
++  for (ExtensionPopup* popup : behind) {
++    popup->GetWidget()->StackAboveWidget(page_of(popup));
++  }
++}
++#endif
++
++void ExtensionPopup::FollowPointer() {
++  views::Widget* widget = GetWidget();
++  if (!widget || !widget->IsVisible() || !extension_view_) {
++    return;
++  }
++  const bool over =
++      PointerOver(widget, display::Screen::Get()->GetCursorScreenPoint());
++  if (over != ShouldShowWindowTitle()) {
++    ShowTitleRow(over);
++  }
++}
++
++void ExtensionPopup::ShowTitleRow(bool shown) {
++  SetShowTitle(shown);
++  SetShowCloseButton(shown);
++  // Without the title row, the top of the page is no place to move it by.
++  set_draggable(shown);
++  GetBubbleFrameView()->UpdateWindowTitle();
++  GetBubbleFrameView()->ResetWindowControls();
++  UpdateContentsCorners();
++  // The page stays where it is: the title row grows above it, or goes.
 +  SizeToContents();
 +}
 +
  BEGIN_METADATA(ExtensionPopup)
  END_METADATA
 diff --git chrome/browser/ui/views/extensions/extension_popup.h chrome/browser/ui/views/extensions/extension_popup.h
-index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac6399f6bf55d 100644
+index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..1d8b0131a731bb98f814bcb8272b280446bc8d8c 100644
 --- chrome/browser/ui/views/extensions/extension_popup.h
 +++ chrome/browser/ui/views/extensions/extension_popup.h
-@@ -5,9 +5,12 @@
+@@ -5,9 +5,13 @@
  #ifndef CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_POPUP_H_
  #define CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_POPUP_H_
  
@@ -373,11 +565,12 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac639
  #include "base/functional/callback.h"
  #include "base/memory/raw_ptr.h"
  #include "base/scoped_observation.h"
++#include "base/timer/timer.h"
 +#include "build/build_config.h"
  #include "chrome/browser/ui/extensions/extension_popup_types.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
-@@ -19,6 +22,9 @@
+@@ -19,6 +23,9 @@
  #include "extensions/browser/extension_registry.h"
  #include "extensions/browser/extension_registry_observer.h"
  #include "ui/base/metadata/metadata_header_macros.h"
@@ -387,25 +580,38 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac639
  #include "ui/views/bubble/bubble_dialog_delegate_view.h"
  #include "ui/views/widget/widget_observer.h"
  
-@@ -67,6 +73,13 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -67,6 +74,22 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
                          PopupShowAction show_action,
                          ShowPopupCallback callback);
  
 +  // Magnetite: whether a popup anchored to `anchor` floats in a window of
 +  // its own: the anchor is out of sight, as in an application that keeps
-+  // Chromium's toolbar hidden. A floating popup can be moved by its title
-+  // row, stays open while the page or another window is used, hides and is
-+  // frozen while its page is hidden, and leaves other popups open.
++  // Chromium's toolbar hidden. A floating popup keeps its place on screen,
++  // stays in front of its page's window, shows a title row to move it by
++  // while the pointer is over it, stays open while the page or another
++  // window is used, hides and is frozen while its page is hidden, and leaves
++  // other popups open.
 +  static bool FloatsAt(views::BubbleAnchor anchor);
++
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: brings the floating popups that went behind their page's
++  // window back in front of it, in the order they were. Without a parent
++  // window that happens whenever the page's window comes to the front.
++  static void KeepFloatingPopupsInFront();
++#endif
 +
    ExtensionPopup(const ExtensionPopup&) = delete;
    ExtensionPopup& operator=(const ExtensionPopup&) = delete;
    ~ExtensionPopup() override;
-@@ -78,11 +91,21 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -78,11 +101,25 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
        const views::SizeBounds& available_size) const override;
    void AddedToWidget() override;
    views::View* GetInitiallyFocusedView() override;
 +  gfx::Rect GetBubbleBounds() override;
++#if BUILDFLAG(IS_OZONE)
++  void OnBeforeBubbleWidgetInit(views::Widget::InitParams* params,
++                                views::Widget* widget) const override;
++#endif
 +
 +#if BUILDFLAG(IS_WIN)
 +  // views::WidgetDelegate:
@@ -423,38 +629,59 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac639
  
    // ExtensionViewViews::Container:
    gfx::Size GetMinBounds() override;
-@@ -137,6 +160,41 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -137,6 +174,62 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
    // Handles a signal from the extension host to close.
    void HandleCloseExtensionHost(extensions::ExtensionHost* host);
  
 +  // Magnetite: the first place of a floating popup: where the anchor puts
-+  // it, a step down and to the right of each floating popup of the same
-+  // page already there.
++  // it inside its page's window, a step down and to the right of each
++  // floating popup already there.
 +  void PlaceFloatingPopup();
 +
 +  // Magnetite: `bounds` moved inside the page's window and its display, as
 +  // far as its size lets it.
 +  gfx::Rect FitFloatingPopup(gfx::Rect bounds) const;
 +
++  // Magnetite: where a floating popup's page (its contents, below the title
++  // row) is in its window, for the title row as it is now.
++  gfx::Vector2d ContentsOffset() const;
++
++  // Magnetite: the contents' corners: round, apart from the upper ones below
++  // a floating popup's title row.
++  void UpdateContentsCorners();
++
++  // Magnetite: hides a floating popup and freezes its contents while the
++  // page it was opened on is hidden; it comes back in front with the page.
++  void HideWithPage();
++  void ShowWithPage();
++
++  // Magnetite: shows a floating popup's title row while the pointer is over
++  // the popup, and takes it away when the pointer left (`pointer_timer_`).
++  void FollowPointer();
++  void ShowTitleRow(bool shown);
++
 +  // Magnetite: whether this popup floats (`FloatsAt`).
 +  const bool floating_;
 +
-+  // Magnetite: where a floating popup is, from the top-left corner of its
-+  // page's window, once it was placed or moved; until then the anchor
-+  // places it.
-+  std::optional<gfx::Vector2d> offset_;
++  // Magnetite: where a floating popup's page is on screen, once the popup
++  // was placed or moved; until then the anchor places it. The title row
++  // shows above that place.
++  std::optional<gfx::Point> place_;
 +
-+  // Magnetite: the place `GetBubbleBounds` last gave: a floating popup
-+  // found elsewhere was moved, by the user or with its page's window.
++  // Magnetite: the origin `GetBubbleBounds` last gave: a floating popup
++  // found elsewhere was moved by the user.
 +  std::optional<gfx::Point> placed_at_;
 +
-+  // Magnetite: the popup was shown (`ShowBubble`). Its own visibility does
-+  // not tell: on macOS it is a child window of its page's window and hides
-+  // with it before the page's widget reports that it was hidden.
++  // Magnetite: the popup was shown (`ShowBubble`): only a shown popup is
++  // hidden with its page.
 +  bool shown_ = false;
 +
 +  // Magnetite: a floating popup hidden because its page was.
 +  bool hidden_with_page_ = false;
++
++  // Magnetite: looks where the pointer is while a floating popup is open
++  // (`FollowPointer`).
++  base::RepeatingTimer pointer_timer_;
 +
 +#if BUILDFLAG(IS_WIN)
 +  // Magnetite: the user moves the popup by its title row now: the system's
@@ -465,3 +692,13 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..a246d1e7131d89d9543bc87dcf0ac639
    raw_ptr<BrowserWindowInterface> browser_;
  
    // The contained host for the view.
+@@ -166,6 +259,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+       anchor_widget_observation_{this};
+ 
+   base::WeakPtrFactory<ExtensionPopup> deferred_close_weak_ptr_factory_;
++
++  // Magnetite: for `ShowWithPage`.
++  base::WeakPtrFactory<ExtensionPopup> weak_ptr_factory_{this};
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_EXTENSIONS_EXTENSION_POPUP_H_
