@@ -99,10 +99,10 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e75b035cb 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..227e1866a66ebd8900b0c0b78768d5829cb82f95 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
-@@ -4,24 +4,40 @@
+@@ -4,29 +4,48 @@
  
  #include "chrome/browser/ui/views/extensions/extension_popup.h"
  
@@ -142,8 +142,16 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
 +#include "ui/views/bubble/bubble_border.h"
  #include "ui/views/bubble/bubble_dialog_delegate_view.h"
  #include "ui/views/bubble/bubble_frame_view.h"
++#include "ui/views/controls/button/button.h"
++#include "ui/views/controls/label.h"
  #include "ui/views/controls/native/native_view_host.h"
-@@ -41,6 +57,7 @@
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/style/platform_style.h"
++#include "ui/views/style/typography.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/window/dialog_client_view.h"
+ 
+@@ -41,6 +60,7 @@
  
  #if BUILDFLAG(IS_MAC)
  #include "base/message_loop/message_pump_apple.h"
@@ -151,7 +159,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  #endif
  
  constexpr gfx::Size ExtensionPopup::kMinSize;
-@@ -55,6 +72,117 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+@@ -55,6 +75,123 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
@@ -175,7 +183,13 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
 +constexpr int kStep = 24;
 +
 +// Magnetite: the space between a floating popup's title row and its page.
-+constexpr int kTitleRowGap = 12;
++constexpr int kTitleRowGap = 4;
++
++// Magnetite: a floating popup's title row is a slim strip: this much space
++// above and below its name and right of its close button, and left of its
++// name.
++constexpr int kTitleRowPadding = 2;
++constexpr int kTitleRowSide = 10;
 +
 +// Magnetite: the floating popups that are open, to place a new one beside
 +// them.
@@ -188,7 +202,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
 +// without, for one whose row has not shown yet: as measured when a title row
 +// last showed, about that before.
 +int& TitleRowHeight() {
-+  static int height = 44 + kTitleRowGap;
++  static int height = 20 + kTitleRowGap;
 +  return height;
 +}
 +
@@ -269,7 +283,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -73,6 +201,20 @@ void ExtensionPopup::ShowPopup(
+@@ -73,6 +210,20 @@ void ExtensionPopup::ShowPopup(
             views::BubbleFrameView::PreferredArrowAdjustment::kMirror,
             base::NotFatalUntil::M162);
  
@@ -290,7 +304,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  #if defined(USE_AURA)
    gfx::NativeView native_view = popup->GetWidget()->GetNativeView();
    wm::SetWindowVisibilityAnimationType(
-@@ -91,6 +233,8 @@ ExtensionPopup::~ExtensionPopup() {
+@@ -91,6 +242,8 @@ ExtensionPopup::~ExtensionPopup() {
    if (g_last_popup_for_testing == this) {
      g_last_popup_for_testing = nullptr;
    }
@@ -299,10 +313,23 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  }
  
  gfx::Size ExtensionPopup::CalculatePreferredSize(
-@@ -117,6 +261,17 @@ void ExtensionPopup::AddedToWidget() {
+@@ -117,6 +270,30 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
++  // Magnetite: a floating popup's title row is a slim strip: its name small
++  // and quiet, its close button without the padding of a dialog's.
++  if (floating_) {
++    views::BubbleFrameView* frame = GetBubbleFrameView();
++    if (views::Label* title = frame->default_title()) {
++      title->SetTextContext(views::style::CONTEXT_LABEL);
++      title->SetTextStyle(views::style::STYLE_SECONDARY);
++    }
++    views::Button* close = frame->close_button();
++    close->SetBorder(views::CreateEmptyBorder(0));
++    close->SizeToPreferredSize();
++  }
++
 +  UpdateContentsCorners();
 +}
 +
@@ -317,7 +344,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
    const bool contents_has_rounded_corners =
        extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-@@ -128,7 +283,105 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +305,105 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
@@ -423,7 +450,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
    extension_registry_observation_.Reset();
-@@ -136,6 +389,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+@@ -136,6 +411,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    extension_view_ = nullptr;
    host_.reset();
    browser_ = nullptr;
@@ -434,7 +461,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  }
  
  void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
-@@ -146,6 +403,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -146,6 +425,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
      return;
    }
  
@@ -446,7 +473,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +433,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +455,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -534,7 +561,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +602,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +624,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -542,7 +569,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +638,24 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +660,27 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -552,6 +579,9 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
 +  // window: a child window moves with its parent, stays on its parent's
 +  // display and keeps its order among the parent's other child windows.
 +  if (floating_) {
++    set_frame_margins({.title = gfx::Insets::TLBR(
++                           kTitleRowPadding, kTitleRowSide, kTitleRowPadding,
++                           kTitleRowPadding)});
 +    SetTitle(base::UTF8ToUTF16(host_->extension()->name()));
 +    const bool title_row = !TitleRowFollowsPointer();
 +    SetShowTitle(title_row);
@@ -567,7 +597,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +693,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +718,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -592,7 +622,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..23f3de989eefc1b94fe329e045123c3e
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +790,159 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +815,159 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
