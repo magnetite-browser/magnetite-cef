@@ -302,7 +302,8 @@ GitHub's:
    (`out/Release_GN_arm64`), as the other platforms of another architecture
    do (below). As CEF's official builds for Windows on arm64 are made
    (`docs/automated_build_setup.md` in CEF): `cefsimple` instead of
-   `cefclient`, without ThinLTO and PGO. The package of Visual Studio has the
+   `cefclient`, without ThinLTO and PGO, and V8's snapshot made for arm64
+   (below). The package of Visual Studio has the
    compilers and libraries for arm64 already, as `package_from_installed.py`
    takes them unless told otherwise.
 5. **check-windows-arm64**, on GitHub's Windows runner for arm64
@@ -339,6 +340,22 @@ GN stops. Another one names it, as later Chromium versions do.
 For the same reason the archive holds `snapshot_blob.bin` where CEF's own
 Windows archive holds `v8_context_snapshot.bin` (one more of those
 changes): an app has to ship that file next to `libcef.dll` instead.
+
+V8 makes that snapshot, and the code of its builtins, with `mksnapshot`, a
+program the build runs on the building machine. For Windows on arm64, V8
+builds it in the building machine's own toolchain
+(`v8/gni/snapshot_toolchain.gni`). On Windows that toolchain makes code for
+the target's processor (V8's `v8_current_cpu`), but Linux's toolchain makes
+x86_64 code, since there `v8_current_cpu` follows the toolchain's own processor
+(`build/toolchain/gcc_toolchain.gni`). The arm64 `libcef.dll` then held V8
+builtins in x86_64 code, and every renderer crashed as it started (a blank
+Magnetite window, issue 643 of the app). So build-windows-arm64 sets
+`v8_snapshot_toolchain` to `//build/toolchain/linux:clang_x64_v8_arm64`, an
+x86_64 `mksnapshot` with V8's arm64 simulator, as Android on arm64 is built.
+That toolchain is Linux's, where Chromium turns on pointer authentication for
+arm64 (`arm_control_flow_integrity`, `build/config/arm.gni`), and V8 would
+make its builtins with it; `libcef.dll` for Windows is without. So it also
+sets `v8_control_flow_integrity=false`, which both have on a Windows host.
 
 Known or open:
 

@@ -132,9 +132,14 @@ case "$OS-$(uname -m):$CEF_TARGET" in
   Linux-x86_64:windowsarm64 | Windows-*:windowsarm64)
     # As CEF's official builds for Windows on arm64 are made
     # (docs/automated_build_setup.md in CEF): cefsimple, as cefclient is not
-    # built for it, and no ThinLTO or PGO.
+    # built for it, and no ThinLTO or PGO. V8's snapshot and builtins from an
+    # mksnapshot for arm64, without V8's control-flow integrity as in
+    # libcef.dll: V8 would build it in Linux's host toolchain, which makes
+    # x86_64 code (.github/README.md, "Windows, built on Linux").
     ARCH=arm64 PLATFORM=windowsarm64 TARGETS="cefsimple bootstrap bootstrapc"
-    PLATFORM_GN="target_os=win use_thin_lto=false chrome_pgo_phase=0" CROSS_OS=win
+    PLATFORM_GN="target_os=win use_thin_lto=false chrome_pgo_phase=0"
+    PLATFORM_GN+=" v8_snapshot_toolchain=//build/toolchain/linux:clang_x64_v8_arm64 v8_control_flow_integrity=false"
+    CROSS_OS=win
     ;;
   *)
     echo "::error::This builds CEF on macOS on Apple silicon or Linux on x86_64 (with CEF_TARGET: for macosx64 on the Mac, linuxarm64, windows64 or windowsarm64 on Linux), not $OS $(uname -m) with CEF_TARGET='$CEF_TARGET'." >&2
