@@ -99,7 +99,7 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..227e1866a66ebd8900b0c0b78768d5829cb82f95 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d1788f89294 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
 @@ -4,29 +4,48 @@
@@ -579,9 +579,9 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..227e1866a66ebd8900b0c0b78768d582
 +  // window: a child window moves with its parent, stays on its parent's
 +  // display and keeps its order among the parent's other child windows.
 +  if (floating_) {
-+    set_frame_margins({.title = gfx::Insets::TLBR(
-+                           kTitleRowPadding, kTitleRowSide, kTitleRowPadding,
-+                           kTitleRowPadding)});
++    set_frame_margins(
++        {.title = gfx::Insets::TLBR(kTitleRowPadding, kTitleRowSide,
++                                    kTitleRowPadding, kTitleRowPadding)});
 +    SetTitle(base::UTF8ToUTF16(host_->extension()->name()));
 +    const bool title_row = !TitleRowFollowsPointer();
 +    SetShowTitle(title_row);
@@ -622,7 +622,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..227e1866a66ebd8900b0c0b78768d582
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +815,159 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +815,169 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -756,6 +756,16 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..227e1866a66ebd8900b0c0b78768d582
 +  if (!widget || !widget->IsVisible() || !extension_view_) {
 +    return;
 +  }
++#if BUILDFLAG(IS_MAC)
++  // While a mouse button is down, as while the popup is moved by its title
++  // row, the row stays as it is. macOS moves the window then, and the place
++  // this process knows for it lags behind the pointer: the row would go, and
++  // the window would change its size under the pointer. (Elsewhere the
++  // button's state comes from events, which a move by the system can take.)
++  if (widget->IsMouseButtonDown()) {
++    return;
++  }
++#endif
 +  const bool over =
 +      PointerOver(widget, display::Screen::Get()->GetCursorScreenPoint());
 +  if (over != ShouldShowWindowTitle()) {
