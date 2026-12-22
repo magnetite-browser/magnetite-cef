@@ -99,7 +99,7 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d1788f89294 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..b367032c189d04c767bc836b1924e58ec04f6e48 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
 @@ -4,29 +4,48 @@
@@ -344,7 +344,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
    const bool contents_has_rounded_corners =
        extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-@@ -128,7 +305,105 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +305,107 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
@@ -410,10 +410,12 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
 +  bounds.set_y(corner_->point.y() - contents.y());
 +  // Inside the page's window it opened in, as far as its size lets it, also
 +  // as it grows to its contents' size after it was placed: it is small then.
-+  gfx::Rect page = bounds;
-+  page.Inset(gfx::Insets::TLBR(contents.y(), contents.x(), border.bottom(),
-+                               border.right()));
-+  bounds += MoveInside(page, corner_->area, corner_->right);
++  if (corner_->area) {
++    gfx::Rect page = bounds;
++    page.Inset(gfx::Insets::TLBR(contents.y(), contents.x(), border.bottom(),
++                                 border.right()));
++    bounds += MoveInside(page, *corner_->area, corner_->right);
++  }
 +  return bounds;
 +}
 +
@@ -450,7 +452,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
    extension_registry_observation_.Reset();
-@@ -136,6 +411,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+@@ -136,6 +413,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    extension_view_ = nullptr;
    host_.reset();
    browser_ = nullptr;
@@ -461,7 +463,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
  }
  
  void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
-@@ -146,6 +425,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -146,6 +427,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
      return;
    }
  
@@ -473,7 +475,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +455,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +457,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -561,7 +563,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +624,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +626,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -569,7 +571,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +660,27 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +662,27 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -597,7 +599,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +718,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +720,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -622,7 +624,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +815,169 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +817,179 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -637,6 +639,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
 +  at_right_ =
 +      browser_->GetProfile()->GetPrefs()->GetBoolean(kPopupsAtRightPref);
 +  gfx::Vector2d from_corner(kCornerInset, kCornerInset);
++  bool moved_before = false;
 +  if (const base::DictValue* last =
 +          extensions::ExtensionPrefs::Get(host_->browser_context())
 +              ->ReadPrefAsDict(host_->extension_id(), kPopupPlacePref)) {
@@ -646,14 +649,22 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
 +    if (right && x && y) {
 +      at_right_ = *right;
 +      from_corner = gfx::Vector2d(*x, *y);
++      moved_before = true;
 +    }
 +  }
 +  gfx::Point point(
 +      at_right_ ? page.right() - from_corner.x() : page.x() + from_corner.x(),
 +      page.y() + from_corner.y());
++  // The page's window keeps a popup at its corner inside it. A place the
++  // user chose may be outside that window, on another display even: it
++  // stays there, on its display (`GetBubbleBounds`).
++  const gfx::Rect area =
++      moved_before
++          ? display::Screen::Get()->GetDisplayNearestPoint(point).work_area()
++          : page;
 +  // A step down and away from the corner for each floating popup already
 +  // at that place (less than a step from it), kept at its corner or moved
-+  // there, as long as the steps stay inside the page's window.
++  // there, as long as the steps stay inside that area.
 +  const gfx::Vector2d step(at_right_ ? -kStep : kStep, kStep);
 +  const auto near = [](const gfx::Point& a, const gfx::Point& b) {
 +    return std::abs(a.x() - b.x()) < kStep && std::abs(a.y() - b.y()) < kStep;
@@ -676,10 +687,11 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
 +      return near(gfx::Point(x, other->place_->y()), at);
 +    });
 +  };
-+  while (taken(point) && page.Contains(point + step)) {
++  while (taken(point) && area.Contains(point + step)) {
 +    point += step;
 +  }
-+  corner_ = Corner{point, at_right_, page};
++  corner_ = Corner{point, at_right_,
++                   moved_before ? std::nullopt : std::optional(page)};
 +  SizeToContents();
 +}
 +
@@ -793,7 +805,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..0c06126614e19703021d07e3e86e0d17
  BEGIN_METADATA(ExtensionPopup)
  END_METADATA
 diff --git chrome/browser/ui/views/extensions/extension_popup.h chrome/browser/ui/views/extensions/extension_popup.h
-index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..8576e5b555671bb8efbef329a87affc73ccd1060 100644
+index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48dd3bc989 100644
 --- chrome/browser/ui/views/extensions/extension_popup.h
 +++ chrome/browser/ui/views/extensions/extension_popup.h
 @@ -5,9 +5,13 @@
@@ -870,7 +882,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..8576e5b555671bb8efbef329a87affc7
  
    // ExtensionViewViews::Container:
    gfx::Size GetMinBounds() override;
-@@ -137,6 +175,98 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -137,6 +175,99 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
    // Handles a signal from the extension host to close.
    void HandleCloseExtensionHost(extensions::ExtensionHost* host);
  
@@ -915,12 +927,13 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..8576e5b555671bb8efbef329a87affc7
 +
 +  // Magnetite: where a floating popup that was not moved has the upper
 +  // corner of its page (its contents) on screen: its right one or its left
-+  // one. The page's window it opened in, `area`, keeps it inside as it grows
-+  // to its contents' size, as far as that size lets it.
++  // one. At the corner of the page's window it opened in, that window,
++  // `area`, keeps it inside as it grows to its contents' size, as far as that
++  // size lets it; at a place the user chose before, nothing does.
 +  struct Corner {
 +    gfx::Point point;
 +    bool right = false;
-+    gfx::Rect area;
++    std::optional<gfx::Rect> area;
 +  };
 +  std::optional<Corner> corner_;
 +
@@ -969,7 +982,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..8576e5b555671bb8efbef329a87affc7
    raw_ptr<BrowserWindowInterface> browser_;
  
    // The contained host for the view.
-@@ -166,6 +296,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -166,6 +297,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
        anchor_widget_observation_{this};
  
    base::WeakPtrFactory<ExtensionPopup> deferred_close_weak_ptr_factory_;
