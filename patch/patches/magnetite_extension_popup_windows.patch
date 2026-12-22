@@ -99,16 +99,17 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618cc3e41f67 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef378d0297b 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
-@@ -4,29 +4,48 @@
+@@ -4,29 +4,49 @@
  
  #include "chrome/browser/ui/views/extensions/extension_popup.h"
  
 +#include <algorithm>
 +#include <cstdlib>
 +#include <functional>
++#include <memory>
 +#include <vector>
 +
  #include "base/check.h"
@@ -151,15 +152,17 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
  #include "ui/views/widget/widget.h"
  #include "ui/views/window/dialog_client_view.h"
  
-@@ -41,6 +60,7 @@
+@@ -41,6 +61,9 @@
  
  #if BUILDFLAG(IS_MAC)
  #include "base/message_loop/message_pump_apple.h"
++#include "ui/events/event_observer.h"
++#include "ui/views/event_monitor.h"
 +#include "ui/views/focus/native_view_focus_manager.h"
  #endif
  
  constexpr gfx::Size ExtensionPopup::kMinSize;
-@@ -55,6 +75,123 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+@@ -55,6 +78,169 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
@@ -244,19 +247,65 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
 +}
 +
 +#if BUILDFLAG(IS_MAC)
-+// Magnetite: a window of the application took the keyboard, so it may have
-+// come to the front over floating popups (`KeepFloatingPopupsInFront`).
-+class FloatingPopupsKeeper : public views::NativeViewFocusChangeListener {
++// Magnetite: keeps floating popups in front of their page's window
++// (`KeepFloatingPopupsInFront`) while any popup floats. A window of the
++// application comes to the front over them when it takes the keyboard, and
++// when a click goes into one that has the keyboard already: macOS brings
++// that one to the front a few milliseconds after the click's release, by
++// itself, with no change of focus or call to follow. So after either, the
++// popups go back in front once the window is there, and are looked after
++// for a few frames more.
++class FloatingPopupsKeeper : public views::NativeViewFocusChangeListener,
++                             public ui::EventObserver {
 + public:
-+  FloatingPopupsKeeper() {
++  FloatingPopupsKeeper()
++      : clicks_(views::EventMonitor::CreateApplicationMonitor(
++            this,
++            gfx::NativeWindow(),
++            {ui::EventType::kMousePressed, ui::EventType::kMouseReleased})) {
 +    views::NativeViewFocusManager::GetInstance()->AddFocusChangeListener(this);
 +  }
 +
++  ~FloatingPopupsKeeper() override {
++    views::NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(
++        this);
++  }
++
++  // The keeper, from the first floating popup on until the last one closes.
++  static std::unique_ptr<FloatingPopupsKeeper>& Get() {
++    static base::NoDestructor<std::unique_ptr<FloatingPopupsKeeper>> keeper;
++    return *keeper;
++  }
++
 +  void OnNativeFocusChanged(gfx::NativeView focused_now) override {
++    KeepInFront();
++  }
++
++  // Before the click is handled.
++  void OnEvent(const ui::Event& event) override { KeepInFront(); }
++
++ private:
++  void KeepInFront() {
 +    // Once the window is in front.
 +    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
 +        FROM_HERE, base::BindOnce(&ExtensionPopup::KeepFloatingPopupsInFront));
++    look_until_ = base::TimeTicks::Now() + base::Milliseconds(100);
++    if (!look_.IsRunning()) {
++      look_.Start(FROM_HERE, base::Milliseconds(8), this,
++                  &FloatingPopupsKeeper::Look);
++    }
 +  }
++
++  void Look() {
++    ExtensionPopup::KeepFloatingPopupsInFront();
++    if (base::TimeTicks::Now() >= look_until_) {
++      look_.Stop();
++    }
++  }
++
++  std::unique_ptr<views::EventMonitor> clicks_;
++  base::RepeatingTimer look_;
++  base::TimeTicks look_until_;
 +};
 +#endif
 +
@@ -283,7 +332,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -73,6 +210,20 @@ void ExtensionPopup::ShowPopup(
+@@ -73,6 +259,20 @@ void ExtensionPopup::ShowPopup(
             views::BubbleFrameView::PreferredArrowAdjustment::kMirror,
             base::NotFatalUntil::M162);
  
@@ -304,16 +353,21 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
  #if defined(USE_AURA)
    gfx::NativeView native_view = popup->GetWidget()->GetNativeView();
    wm::SetWindowVisibilityAnimationType(
-@@ -91,6 +242,8 @@ ExtensionPopup::~ExtensionPopup() {
+@@ -91,6 +291,13 @@ ExtensionPopup::~ExtensionPopup() {
    if (g_last_popup_for_testing == this) {
      g_last_popup_for_testing = nullptr;
    }
 +
 +  std::erase(FloatingPopups(), this);
++#if BUILDFLAG(IS_MAC)
++  if (FloatingPopups().empty()) {
++    FloatingPopupsKeeper::Get().reset();
++  }
++#endif
  }
  
  gfx::Size ExtensionPopup::CalculatePreferredSize(
-@@ -117,6 +270,33 @@ void ExtensionPopup::AddedToWidget() {
+@@ -117,6 +324,33 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
@@ -347,7 +401,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
    const bool contents_has_rounded_corners =
        extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-@@ -128,7 +308,107 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +362,107 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
@@ -455,7 +509,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
    extension_registry_observation_.Reset();
-@@ -136,6 +416,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+@@ -136,6 +470,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    extension_view_ = nullptr;
    host_.reset();
    browser_ = nullptr;
@@ -466,7 +520,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
  }
  
  void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
-@@ -146,6 +430,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -146,6 +484,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
      return;
    }
  
@@ -478,7 +532,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +460,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +514,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -566,7 +620,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +629,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +683,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -574,7 +628,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +665,27 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +719,29 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -594,7 +648,9 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
 +    set_draggable(title_row);
 +#if BUILDFLAG(IS_MAC)
 +    set_has_parent(false);
-+    static base::NoDestructor<FloatingPopupsKeeper> keeper;
++    if (!FloatingPopupsKeeper::Get()) {
++      FloatingPopupsKeeper::Get() = std::make_unique<FloatingPopupsKeeper>();
++    }
 +#endif
 +    FloatingPopups().push_back(this);
 +  }
@@ -602,7 +658,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +723,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +779,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -627,7 +683,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..fa883dbbcd7716b81cdb895c5bcd618c
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +820,179 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +876,179 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
