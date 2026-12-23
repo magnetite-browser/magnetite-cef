@@ -99,10 +99,10 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef378d0297b 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fecaeec365 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
-@@ -4,29 +4,49 @@
+@@ -4,29 +4,50 @@
  
  #include "chrome/browser/ui/views/extensions/extension_popup.h"
  
@@ -110,6 +110,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +#include <cstdlib>
 +#include <functional>
 +#include <memory>
++#include <utility>
 +#include <vector>
 +
  #include "base/check.h"
@@ -152,7 +153,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  #include "ui/views/widget/widget.h"
  #include "ui/views/window/dialog_client_view.h"
  
-@@ -41,6 +61,9 @@
+@@ -41,6 +62,9 @@
  
  #if BUILDFLAG(IS_MAC)
  #include "base/message_loop/message_pump_apple.h"
@@ -162,7 +163,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  #endif
  
  constexpr gfx::Size ExtensionPopup::kMinSize;
-@@ -55,6 +78,169 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
+@@ -55,6 +79,173 @@ ExtensionPopup* ExtensionPopup::last_popup_for_testing() {
    return g_last_popup_for_testing;
  }
  
@@ -235,9 +236,13 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +
 +// Magnetite: whether a floating popup's title row shows only while the
 +// pointer is over it. That needs the pointer's and the windows' places on
-+// screen, which Wayland does not tell: there the title row always shows.
++// screen, which Wayland does not tell: there the title row always shows. So
++// it does on macOS, where the window visibly jumped each time it took the
++// row's height or gave it back.
 +bool TitleRowFollowsPointer() {
-+#if BUILDFLAG(IS_OZONE)
++#if BUILDFLAG(IS_MAC)
++  return false;
++#elif BUILDFLAG(IS_OZONE)
 +  return ui::OzonePlatform::GetInstance()
 +      ->GetPlatformProperties()
 +      .supports_global_screen_coordinates;
@@ -332,12 +337,12 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  // static
  void ExtensionPopup::ShowPopup(
      BrowserWindowInterface* browser,
-@@ -73,6 +259,20 @@ void ExtensionPopup::ShowPopup(
+@@ -73,6 +264,20 @@ void ExtensionPopup::ShowPopup(
             views::BubbleFrameView::PreferredArrowAdjustment::kMirror,
             base::NotFatalUntil::M162);
  
-+  // Magnetite: a title row that always shows (Wayland) has its space below
-+  // from the start.
++  // Magnetite: a title row that always shows (macOS, Wayland) has its space
++  // below from the start.
 +  if (popup->floating_) {
 +    popup->UpdateTitleRowGap();
 +  }
@@ -353,7 +358,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  #if defined(USE_AURA)
    gfx::NativeView native_view = popup->GetWidget()->GetNativeView();
    wm::SetWindowVisibilityAnimationType(
-@@ -91,6 +291,13 @@ ExtensionPopup::~ExtensionPopup() {
+@@ -91,6 +296,13 @@ ExtensionPopup::~ExtensionPopup() {
    if (g_last_popup_for_testing == this) {
      g_last_popup_for_testing = nullptr;
    }
@@ -367,7 +372,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  }
  
  gfx::Size ExtensionPopup::CalculatePreferredSize(
-@@ -117,6 +324,33 @@ void ExtensionPopup::AddedToWidget() {
+@@ -117,6 +329,33 @@ void ExtensionPopup::AddedToWidget() {
    CHECK_EQ(radii.upper_left(), radii.upper_right());
    CHECK_EQ(radii.lower_left(), radii.lower_right());
  
@@ -401,7 +406,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    const bool contents_has_rounded_corners =
        extension_view_->holder()->SetNativeViewCornerRadii(radii);
    SetBorder(views::CreateEmptyBorder(gfx::Insets::TLBR(
-@@ -128,7 +362,107 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
+@@ -128,7 +367,120 @@ views::View* ExtensionPopup::GetInitiallyFocusedView() {
    return extension_view_;
  }
  
@@ -419,6 +424,17 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +#endif
 +
 +gfx::Rect ExtensionPopup::GetBubbleBounds() {
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: while the user moves a floating popup, macOS moves its
++  // window, and it stays where that has it, at the size it has. To place it
++  // meanwhile, as when its contents take another size on the next display,
++  // would pull it back onto the display most of it is on, away from the
++  // pointer. It is placed once the move ends.
++  if (floating_ && user_moving_) {
++    place_after_move_ = true;
++    return GetWidget()->GetWindowBoundsInScreen();
++  }
++#endif
 +  gfx::Rect bounds = BubbleDialogDelegateView::GetBubbleBounds();
 +  if (!floating_) {
 +    return bounds;
@@ -469,8 +485,10 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  // as it grows to its contents' size after it was placed: it is small then.
 +  if (corner_->area) {
 +    gfx::Rect page = bounds;
-+    page.Inset(gfx::Insets::TLBR(contents.y(), contents.x(), border.bottom(),
-+                                 border.right()));
++    // With its title row, where that always shows.
++    page.Inset(gfx::Insets::TLBR(
++        TitleRowFollowsPointer() ? contents.y() : border.top(), contents.x(),
++        border.bottom(), border.right()));
 +    bounds += MoveInside(page, *corner_->area, corner_->right);
 +  }
 +  return bounds;
@@ -509,7 +527,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    BubbleDialogDelegateView::OnWidgetDestroying(widget);
    anchor_widget_observation_.Reset();
    extension_registry_observation_.Reset();
-@@ -136,6 +470,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
+@@ -136,6 +488,10 @@ void ExtensionPopup::OnWidgetDestroying(views::Widget* widget) {
    extension_view_ = nullptr;
    host_.reset();
    browser_ = nullptr;
@@ -520,7 +538,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  }
  
  void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
-@@ -146,6 +484,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -146,6 +502,11 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
      return;
    }
  
@@ -532,7 +550,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +514,87 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +532,97 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -569,9 +587,13 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  place_ = origin + ContentsOffset();
 +  placed_at_ = origin;
 +  corner_.reset();
-+#if BUILDFLAG(IS_WIN)
-+  user_moved_ = true;
-+#else
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  if (user_moving_) {
++    user_moved_ = true;
++    return;
++  }
++#endif
++#if !BUILDFLAG(IS_WIN)
 +  // Not where something else put it, such as a window manager.
 +  if (ShouldShowWindowTitle()) {
 +    RememberPlace();
@@ -579,10 +601,10 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +#endif
 +}
 +
-+#if BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 +void ExtensionPopup::OnWindowBeginUserBoundsChange() {
 +  BubbleDialogDelegateView::OnWindowBeginUserBoundsChange();
-+  // Magnetite: the system's move loop (`OnWidgetBoundsChanged`).
++  // Magnetite: the system moves the window (`OnWidgetBoundsChanged`).
 +  user_moving_ = true;
 +  user_moved_ = false;
 +}
@@ -595,6 +617,12 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  if (floating_ && user_moved_) {
 +    RememberPlace();
 +  }
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: what `GetBubbleBounds` put off.
++  if (std::exchange(place_after_move_, false)) {
++    SizeToContents();
++  }
++#endif
 +}
 +#endif
 +
@@ -620,7 +648,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +683,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +711,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -628,7 +656,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +719,29 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +747,29 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -658,7 +686,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +779,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +807,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -683,7 +711,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +876,179 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +904,174 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -698,6 +726,11 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  at_right_ =
 +      browser_->GetProfile()->GetPrefs()->GetBoolean(kPopupsAtRightPref);
 +  gfx::Vector2d from_corner(kCornerInset, kCornerInset);
++  // A title row that always shows has its place inside the corner too.
++  if (!TitleRowFollowsPointer()) {
++    from_corner.set_y(kCornerInset + ContentsOffset().y() -
++                      GetBubbleFrameView()->bubble_border()->GetInsets().top());
++  }
 +  bool moved_before = false;
 +  if (const base::DictValue* last =
 +          extensions::ExtensionPrefs::Get(host_->browser_context())
@@ -827,16 +860,6 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
 +  if (!widget || !widget->IsVisible() || !extension_view_) {
 +    return;
 +  }
-+#if BUILDFLAG(IS_MAC)
-+  // While a mouse button is down, as while the popup is moved by its title
-+  // row, the row stays as it is. macOS moves the window then, and the place
-+  // this process knows for it lags behind the pointer: the row would go, and
-+  // the window would change its size under the pointer. (Elsewhere the
-+  // button's state comes from events, which a move by the system can take.)
-+  if (widget->IsMouseButtonDown()) {
-+    return;
-+  }
-+#endif
 +  const bool over =
 +      PointerOver(widget, display::Screen::Get()->GetCursorScreenPoint());
 +  if (over != ShouldShowWindowTitle()) {
@@ -864,7 +887,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..cb4d6ce06682dfb9cb8420de5a0a2ef3
  BEGIN_METADATA(ExtensionPopup)
  END_METADATA
 diff --git chrome/browser/ui/views/extensions/extension_popup.h chrome/browser/ui/views/extensions/extension_popup.h
-index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48dd3bc989 100644
+index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..488bcc7e8c0bd3ee432ea309e1449e91fc29a2f7 100644
 --- chrome/browser/ui/views/extensions/extension_popup.h
 +++ chrome/browser/ui/views/extensions/extension_popup.h
 @@ -5,9 +5,13 @@
@@ -899,10 +922,10 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
 +  // its own: the anchor is out of sight, as in an application that keeps
 +  // Chromium's toolbar hidden. A floating popup opens at an upper corner of
 +  // its page's window or where the user last moved it to, keeps its place
-+  // on screen, stays in front of its page's window, shows a title row to move
-+  // it by while the pointer is over it, stays open while the page or another
-+  // window is used, hides and is frozen while its page is hidden, and leaves
-+  // other popups open.
++  // on screen, stays in front of its page's window, has a title row to move
++  // it by (always, or while the pointer is over it: `TitleRowFollowsPointer`),
++  // stays open while the page or another window is used, hides and is frozen
++  // while its page is hidden, and leaves other popups open.
 +  static bool FloatsAt(views::BubbleAnchor anchor);
 +
 +#if BUILDFLAG(IS_MAC)
@@ -925,7 +948,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
 +                                views::Widget* widget) const override;
 +#endif
 +
-+#if BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 +  // views::WidgetDelegate:
 +  void OnWindowBeginUserBoundsChange() override;
 +  void OnWindowEndUserBoundsChange() override;
@@ -941,7 +964,7 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
  
    // ExtensionViewViews::Container:
    gfx::Size GetMinBounds() override;
-@@ -137,6 +175,99 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -137,6 +175,105 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
    // Handles a signal from the extension host to close.
    void HandleCloseExtensionHost(extensions::ExtensionHost* host);
  
@@ -1028,20 +1051,26 @@ index 642dfef01b6d2b9dbefdcbe874cf76549940f95c..02aa6d2f98b80096f3e0a14c80142d48
 +  // (`FollowPointer`).
 +  base::RepeatingTimer pointer_timer_;
 +
-+#if BUILDFLAG(IS_WIN)
-+  // Magnetite: the user moves the popup by its title row now: the system's
-+  // move loop runs.
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++  // Magnetite: the user moves the popup by its title row now: the system
++  // moves its window.
 +  bool user_moving_ = false;
 +
-+  // Magnetite: the popup moved in the system's move loop that runs or ran
++  // Magnetite: the popup moved in the move by the user that runs or ran
 +  // last.
 +  bool user_moved_ = false;
++#endif
++
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: the popup was to be placed while the user moved it: it is
++  // once the move ends (`GetBubbleBounds`).
++  bool place_after_move_ = false;
 +#endif
 +
    raw_ptr<BrowserWindowInterface> browser_;
  
    // The contained host for the view.
-@@ -166,6 +297,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+@@ -166,6 +303,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
        anchor_widget_observation_{this};
  
    base::WeakPtrFactory<ExtensionPopup> deferred_close_weak_ptr_factory_;
