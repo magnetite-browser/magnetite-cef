@@ -99,7 +99,7 @@ index 1ddb507aa79cbe6305b2ecd007ede586c7884bed..e62a950fed12d7a300c76893c3eba4c3
    // for (to show the popup).
    std::unique_ptr<ui::Accelerator> action_keybinding_;
 diff --git chrome/browser/ui/views/extensions/extension_popup.cc chrome/browser/ui/views/extensions/extension_popup.cc
-index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fecaeec365 100644
+index be3944ca440dae6ea46fd2e39a678a1b4233dd21..d817a1d23492e102ce0458c59fe679558423f20e 100644
 --- chrome/browser/ui/views/extensions/extension_popup.cc
 +++ chrome/browser/ui/views/extensions/extension_popup.cc
 @@ -4,29 +4,50 @@
@@ -550,7 +550,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
    // Close the popup on the activation of any widget in the anchor widget tree,
    // unless if the extension is blocked by DevTools inspection or JS dialogs.
    // We cannot close the popup on deactivation because the user may want to
-@@ -171,10 +532,97 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
+@@ -171,10 +532,98 @@ void ExtensionPopup::OnWidgetTreeActivated(views::Widget* root_widget,
                           deferred_close_weak_ptr_factory_.GetWeakPtr()));
        return;
      }
@@ -612,17 +612,18 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
 +void ExtensionPopup::OnWindowEndUserBoundsChange() {
 +  BubbleDialogDelegateView::OnWindowEndUserBoundsChange();
 +  user_moving_ = false;
++#if BUILDFLAG(IS_MAC)
++  // Magnetite: what `GetBubbleBounds` put off, before the place is kept: from
++  // a right corner that goes by the popup's width.
++  if (std::exchange(place_after_move_, false)) {
++    SizeToContents();
++  }
++#endif
 +  // Magnetite: where the user moved it to opens it next time. A click on
 +  // the title row runs the move loop too, without a move.
 +  if (floating_ && user_moved_) {
 +    RememberPlace();
 +  }
-+#if BUILDFLAG(IS_MAC)
-+  // Magnetite: what `GetBubbleBounds` put off.
-+  if (std::exchange(place_after_move_, false)) {
-+    SizeToContents();
-+  }
-+#endif
 +}
 +#endif
 +
@@ -648,7 +649,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
  gfx::Size ExtensionPopup::GetMinBounds() {
    return kMinSize;
  }
-@@ -263,6 +711,7 @@ ExtensionPopup::ExtensionPopup(
+@@ -263,6 +712,7 @@ ExtensionPopup::ExtensionPopup(
                                 arrow,
                                 views::BubbleBorder::STANDARD_SHADOW,
                                 /*autosize=*/true),
@@ -656,7 +657,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
        browser_(browser),
        host_(std::move(host)),
        show_action_(show_action),
-@@ -298,6 +747,29 @@ ExtensionPopup::ExtensionPopup(
+@@ -298,6 +748,29 @@ ExtensionPopup::ExtensionPopup(
    // See comments in OnWidgetActivationChanged().
    set_close_on_deactivate(false);
  
@@ -686,7 +687,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
    browser_->GetTabStripModel()->AddObserver(this);
  
    CHECK(anchor_widget());
-@@ -335,7 +807,23 @@ void ExtensionPopup::ShowBubble() {
+@@ -335,7 +808,23 @@ void ExtensionPopup::ShowBubble() {
      return;
    }
  
@@ -711,7 +712,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..a11ef779d45463eef09c87fb3a1b45fe
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +904,174 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +905,174 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
