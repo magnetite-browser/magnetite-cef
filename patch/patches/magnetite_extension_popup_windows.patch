@@ -712,7 +712,7 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..d817a1d23492e102ce0458c59fe67955
    withheld_from_view_.reset();
  
    // Focus on the host contents when the bubble is first shown.
-@@ -416,5 +905,174 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
+@@ -416,5 +905,177 @@ void ExtensionPopup::HandleCloseExtensionHost(extensions::ExtensionHost* host) {
    CloseDeferredIfNecessary();
  }
  
@@ -840,7 +840,10 @@ index be3944ca440dae6ea46fd2e39a678a1b4233dd21..d817a1d23492e102ce0458c59fe67955
 +  for (ExtensionPopup* popup : FloatingPopups()) {
 +    views::Widget* widget = popup->GetWidget();
 +    views::Widget* page = page_of(popup);
-+    if (widget && widget->IsVisible() && page && page->IsVisible() &&
++    // Only with both on a desktop in sight: windows on another one count as
++    // behind the page too, and ordering one switches to its desktop.
++    if (widget && widget->IsVisibleOnScreen() && page &&
++        page->IsVisibleOnScreen() &&
 +        page->IsStackedAbove(widget->GetNativeView())) {
 +      behind.push_back(popup);
 +    }
